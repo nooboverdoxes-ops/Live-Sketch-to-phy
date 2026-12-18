@@ -203,13 +203,20 @@ class PhysicsWorld {
     for (const s of strokes) {
       if (!s.points || s.points.length === 0) continue;
       const simp = s.points.length > 2 ? rdpSimplify(s.points, 1.8) : s.points.slice();
-      for (const p of simp) {
-        if (p.x < minX) minX = p.x;
-        if (p.y < minY) minY = p.y;
-        if (p.x > maxX) maxX = p.x;
-        if (p.y > maxY) maxY = p.y;
+      if (!s.isEraser) {
+        for (const p of simp) {
+          if (p.x < minX) minX = p.x;
+          if (p.y < minY) minY = p.y;
+          if (p.x > maxX) maxX = p.x;
+          if (p.y > maxY) maxY = p.y;
+        }
       }
-      cleanedStrokes.push({ color: s.color || '#60A5FA', points: simp });
+      cleanedStrokes.push({
+        color: s.color || '#60A5FA',
+        isEraser: Boolean(s.isEraser),
+        width: s.width || 30,
+        points: simp
+      });
     }
     if (cleanedStrokes.length === 0 || !isFinite(minX)) return null;
 
@@ -224,6 +231,8 @@ class PhysicsWorld {
 
     const localStrokes = cleanedStrokes.map((s) => ({
       color: s.color,
+      isEraser: s.isEraser,
+      width: s.width,
       points: s.points.map((p) => ({
         x: Math.round((p.x - cx) * scaleX * 10) / 10,
         y: Math.round((p.y - cy) * scaleY * 10) / 10

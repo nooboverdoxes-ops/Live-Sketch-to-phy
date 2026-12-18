@@ -1,0 +1,28 @@
+📦 วิธีติดตั้งโปรเจค Space Sketch Studio บนโน้ตบุ๊ก (Windows)
+ขั้นที่ 1: โหลดและติดตั้งโปรแกรม 3 ตัวนี้ (กด Next ไปเรื่อยๆ)
+Node.js (เลือกตัว LTS): https://nodejs.org/en/download
+Git for Windows: https://git-scm.com/download/win
+Miniconda (เลือก Windows 64-bit x86_64 Graphical Installer): https://www.anaconda.com/download/success
+⚠️ สำคัญมาก: ตอนติดตั้ง Miniconda หน้า Advanced Installation Options ให้ติ๊กช่อง Add Miniconda3 to my PATH environment variable ด้วย!
+ติดตั้งครบทั้ง 3 ตัวแล้ว ปิดและเปิด PowerShell ใหม่ (หรือรีสตาร์ทเครื่อง 1 รอบ)
+ขั้นที่ 2: โหลดโปรเจคและติดตั้งอัตโนมัติ
+
+เปิด PowerShell แล้ววางคำสั่งทีละบรรทัด:
+
+powershell
+git clone https://github.com/nooboverdoxes-ops/Live-Sketch-to-phy.git
+cd Live-Sketch-to-phy
+powershell -ExecutionPolicy Bypass -File .\setup.ps1
+
+(รอประมาณ 2–3 นาที สคริปต์จะลง Node packages, โคลน Meta AnimatedDrawings และสร้าง Python 3.8 ให้อัตโนมัติจนขึ้นคำว่า ALL DONE!)
+
+ขั้นที่ 3: เปิดใช้งาน!
+powershell
+npm run dev
+
+แล้วเปิดเบราว์เซอร์ (Chrome / Edge):
+
+หน้าวาด (สำหรับเมาส์ปากกา): http://localhost:3000/draw
+หน้าจอใหญ่ (สำหรับโปรเจกเตอร์/ทีวี): http://localhost:3000/stage
+
+💡 ถ้าอยากให้มือถือ/iPad สแกน QR เข้าร่วมวาดด้วย: ต่อ Wi-Fi วงเดียวกัน และถ้า Windows Firewall เด้งถามให้กด Allow access ครับ

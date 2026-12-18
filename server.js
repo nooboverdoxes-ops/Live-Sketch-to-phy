@@ -157,38 +157,8 @@ io.on('connection', (socket) => {
     io.emit('clients:count', getClientStats());
   });
 
-  // Live stroke preview
-  socket.on('stroke:live', (payload) => socket.broadcast.emit('stroke:live', { ...payload, senderId: socket.id }));
-  socket.on('stroke:clear-live', (payload) => socket.broadcast.emit('stroke:clear-live', { ...payload, senderId: socket.id }));
-
-  socket.on('stroke:commit', (payload) => {
-    socket.broadcast.emit('stroke:clear-live', { strokeId: payload.strokeId, senderId: socket.id });
-    const info = clientInfo.get(socket.id) || {};
-    const result = physics.addStroke(payload.points, {
-      tool: payload.tool,
-      color: payload.color,
-      ownerId: socket.id,
-      ownerName: info.name || ''
-    });
-    if (result) io.emit('body:added', result);
-  });
-
-  // Multi-stroke draft & instant Zero-G float
-  socket.on('creature:draft', (payload) => {
-    const info = clientInfo.get(socket.id) || {};
-    socket.broadcast.emit('creature:draft', {
-      strokes: payload.strokes || [],
-      ownerName: info.name || '',
-      senderId: socket.id
-    });
-  });
-
-  socket.on('creature:clear-draft', () => {
-    socket.broadcast.emit('creature:clear-draft', { senderId: socket.id });
-  });
-
+  // Instant Zero-G float commits (private drawing until released!)
   socket.on('creature:commit', (payload) => {
-    io.emit('creature:clear-draft', { senderId: socket.id });
     const info = clientInfo.get(socket.id) || {};
     const result = physics.addCreature({
       strokes: payload.strokes,
@@ -239,13 +209,22 @@ io.on('connection', (socket) => {
     isAnimatingNow = true;
     socket.emit('character:rendering', { active: true, ownerName });
 
-    const proc = spawn(
-      PYTHON_EXE,
-      [path.join(__dirname, 'animate_bridge.py'), '--input', inPath, '--output', outPath, '--motion', motion],
-      { cwd: __dirname }
-    );
+    const pyArgs = [
+      path.join(__dirname, 'animate_bridge.py'),
+      '--input', inPath,
+      '--output', outPath,
+      '--motion', motion
+    ];
+    if (payload && payload.joints && typeof payload.joints === 'object') {
+      pyArgs.push('--joints', JSON.stringify(payload.joints));
+    }
+
+    const proc = spawn(PYTHON_EXE, pyArgs, { cwd: __dirname });
+    let finished = false;
 
     proc.on('error', (err) => {
+      if (finished) return;
+      finished = true;
       isAnimatingNow = false;
       try { fs.unlinkSync(inPath); } catch (_) {}
       socket.emit('character:rendering', { active: false, ownerName });
@@ -269,6 +248,8 @@ io.on('connection', (socket) => {
     });
 
     proc.on('close', (code) => {
+      if (finished) return;
+      finished = true;
       isAnimatingNow = false;
       try { fs.unlinkSync(inPath); } catch (_) {}
       socket.emit('character:rendering', { active: false, ownerName });
@@ -278,14 +259,15 @@ io.on('connection', (socket) => {
           id: charId,
           gifUrl: `/generated/${charId}.gif`,
           ownerName,
-          motion
+          motion,
+          ownerSocketId: socket.id
         };
         pendingCharacters.set(charId, entry);
         // Send preview to the drawing user first — Stage receives it when they tap "Release"!
         socket.emit('character:preview', entry);
       } else {
         console.error('[AnimatedDrawings] Failed:', stderrBuf.slice(-400));
-        socket.emit('character:error', { message: 'ไม่สามารถสร้างท่าเต้นได้ ลองวาดให้มีหัว แขน ขา ชัดเจนขึ้นนะครับ' });
+        socket.emit('character:error', { message: 'ไม่สามารถสร้างอนิเมชันได้ ลองวางจุดข้อต่อให้ตรงตัวละครนะครับ' });
       }
     });
   });
@@ -357,7 +339,13 @@ io.on('connection', (socket) => {
 
   socket.on('disconnect', () => {
     physics.endGrab(socket.id);
-    socket.broadcast.emit('creature:clear-draft', { senderId: socket.id });
+    // Clean up any abandoned preview GIFs if user closed tab before releasing
+    for (const [cid, entry] of Array.from(pendingCharacters.entries())) {
+      if (entry.ownerSocketId === socket.id) {
+        pendingCharacters.delete(cid);
+        try { fs.unlinkSync(path.join(GENERATED_DIR, `${cid}.gif`)); } catch (_) {}
+      }
+    }
     clientInfo.delete(socket.id);
     io.emit('clients:count', getClientStats());
   });

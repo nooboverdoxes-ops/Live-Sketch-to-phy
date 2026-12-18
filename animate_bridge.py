@@ -4,6 +4,7 @@ Takes any hand-drawn character PNG (iPad or Paper Scan), builds a clean filled s
 estimates humanoid skeleton joints from the mask geometry, and renders a transparent animated GIF!
 """
 import argparse
+import json
 import os
 import shutil
 import sys
@@ -115,7 +116,7 @@ def extract_character_and_mask(img_bgra):
     crop_tex = texture_bgr[y1:y2, x1:x2]
     crop_mask = clean_mask[y1:y2, x1:x2]
 
-    # Resize to nice working size (~420px max) for fast triangulation & crisp animation
+    # Resize to nice working size (~440px max) for fast triangulation & crisp animation
     ch, cw = crop_mask.shape[:2]
     scale = min(1.0, 440.0 / max(ch, cw))
     if scale < 1.0:
@@ -123,22 +124,29 @@ def extract_character_and_mask(img_bgra):
         crop_tex = cv2.resize(crop_tex, (nw, nh), interpolation=cv2.INTER_AREA)
         crop_mask = cv2.resize(crop_mask, (nw, nh), interpolation=cv2.INTER_NEAREST)
 
-    return crop_tex, crop_mask
+    crop_info = {"orig_w": w, "orig_h": h, "x1": x1, "y1": y1, "scale": scale}
+    return crop_tex, crop_mask, crop_info
 
 
-def _row_span(mask, y_frac, default_left, default_right):
+def _snap_to_mask(mask, x, y):
+    """Snap a (x, y) joint coordinate to the nearest foreground pixel inside the character mask."""
     h, w = mask.shape[:2]
-    y = max(0, min(h - 1, int(h * y_frac)))
-    band = mask[max(0, y - 6):min(h, y + 7), :]
-    xs = np.where(band > 0)[1]
-    if len(xs) < 4:
-        return int(w * default_left), int(w * default_right), y
-    return int(np.percentile(xs, 5)), int(np.percentile(xs, 95)), y
+    x = max(0, min(w - 1, int(x)))
+    y = max(0, min(h - 1, int(y)))
+    if mask[y, x] > 0:
+        return [x, y]
+    ys, xs = np.where(mask > 0)
+    if len(xs) == 0:
+        return [x, y]
+    d2 = (xs - x) ** 2 + (ys - y) ** 2
+    idx = int(np.argmin(d2))
+    return [int(xs[idx]), int(ys[idx])]
 
 
 def estimate_skeleton(mask):
     """
-    Estimate 16 humanoid skeleton joints directly from the character mask geometry.
+    Estimate 16 humanoid skeleton joints by detecting actual arm/leg tips directly on the mask
+    and snapping every joint inside the foreground silhouette (works for both thick characters AND thin stickmen!).
     Note: In AnimatedDrawings, 'right_*' is viewer's LEFT (smaller X), 'left_*' is viewer's RIGHT (larger X).
     """
     h, w = mask.shape[:2]
@@ -146,62 +154,160 @@ def estimate_skeleton(mask):
     cx = int(np.median(xs)) if len(xs) > 0 else w // 2
     cx = max(int(w * 0.35), min(int(w * 0.65), cx))
 
-    # Measure horizontal extents at arm height (~46%) and leg height (~84%)
-    arm_l, arm_r, arm_y = _row_span(mask, 0.46, 0.12, 0.88)
-    leg_l, leg_r, foot_y = _row_span(mask, 0.88, 0.28, 0.72)
+    # --- 1. Detect Left & Right Hand tips in upper-mid arm zone (28% .. 66% height) ---
+    arm_y1, arm_y2 = int(h * 0.28), int(h * 0.66)
+    in_arm_band = (ys >= arm_y1) & (ys <= arm_y2)
 
-    torso_y = int(h * 0.44)
-    neck_y = int(h * 0.27)
-    hip_y = int(h * 0.65)
-    knee_y = int(h * 0.78)
-    foot_y = int(h * 0.91)
+    left_arm_pts = in_arm_band & (xs < cx - max(8, int(w * 0.08)))
+    if np.any(left_arm_pts):
+        l_xs, l_ys = xs[left_arm_pts], ys[left_arm_pts]
+        tip_idx = int(np.argmin(l_xs))
+        r_hand = [int(l_xs[tip_idx]), int(l_ys[tip_idx])]
+    else:
+        r_hand = _snap_to_mask(mask, int(w * 0.14), int(h * 0.48))
 
-    r_sh_x = max(arm_l + 6, int(cx - w * 0.14))
-    l_sh_x = min(arm_r - 6, int(cx + w * 0.14))
+    right_arm_pts = in_arm_band & (xs > cx + max(8, int(w * 0.08)))
+    if np.any(right_arm_pts):
+        r_xs, r_ys = xs[right_arm_pts], ys[right_arm_pts]
+        tip_idx = int(np.argmax(r_xs))
+        l_hand = [int(r_xs[tip_idx]), int(r_ys[tip_idx])]
+    else:
+        l_hand = _snap_to_mask(mask, int(w * 0.86), int(h * 0.48))
 
-    r_hand_x = min(r_sh_x - 10, max(int(w * 0.06), arm_l + 6))
-    l_hand_x = max(l_sh_x + 10, min(int(w * 0.94), arm_r - 6))
+    # --- 2. Detect Left & Right Foot tips in lower leg zone (64% .. 100% height) ---
+    leg_y1 = int(h * 0.64)
+    in_leg_band = ys >= leg_y1
 
-    r_elbow_x = (r_sh_x + r_hand_x) // 2
-    l_elbow_x = (l_sh_x + l_hand_x) // 2
-    elbow_y = int(h * 0.48)
-    hand_y = int(h * 0.50)
+    left_leg_pts = in_leg_band & (xs <= cx)
+    if np.any(left_leg_pts):
+        ll_xs, ll_ys = xs[left_leg_pts], ys[left_leg_pts]
+        # Prefer lowest-leftmost tip
+        score = ll_ys * 1.4 - ll_xs * 0.5
+        f_idx = int(np.argmax(score))
+        r_foot = [int(ll_xs[f_idx]), int(ll_ys[f_idx])]
+    else:
+        r_foot = _snap_to_mask(mask, int(cx - w * 0.18), int(h * 0.92))
 
-    r_hip_x = int(cx - w * 0.11)
-    l_hip_x = int(cx + w * 0.11)
-    r_foot_x = min(r_hip_x - 4, max(int(w * 0.18), leg_l + 10))
-    l_foot_x = max(l_hip_x + 4, min(int(w * 0.82), leg_r - 10))
-    r_knee_x = (r_hip_x + r_foot_x) // 2
-    l_knee_x = (l_hip_x + l_foot_x) // 2
+    right_leg_pts = in_leg_band & (xs >= cx)
+    if np.any(right_leg_pts):
+        rl_xs, rl_ys = xs[right_leg_pts], ys[right_leg_pts]
+        score = rl_ys * 1.4 + rl_xs * 0.5
+        f_idx = int(np.argmax(score))
+        l_foot = [int(rl_xs[f_idx]), int(rl_ys[f_idx])]
+    else:
+        l_foot = _snap_to_mask(mask, int(cx + w * 0.18), int(h * 0.92))
+
+    # --- 3. Spine joints (neck, torso, hip) snapped cleanly to the character ---
+    torso_y = max(int(h * 0.34), min(int(h * 0.48), int((r_hand[1] + l_hand[1]) * 0.45)))
+    neck_y = max(int(h * 0.22), torso_y - int(h * 0.10))
+    hip_y = max(torso_y + int(h * 0.14), min(int(h * 0.72), int(h * 0.66)))
+
+    hip = _snap_to_mask(mask, cx, hip_y)
+    torso = _snap_to_mask(mask, cx, torso_y)
+    neck = _snap_to_mask(mask, cx, neck_y)
+
+    r_shoulder = _snap_to_mask(mask, int(torso[0] * 0.72 + r_hand[0] * 0.28), int(torso[1] * 0.8 + r_hand[1] * 0.2))
+    r_elbow = _snap_to_mask(mask, (r_shoulder[0] + r_hand[0]) // 2, (r_shoulder[1] + r_hand[1]) // 2)
+
+    l_shoulder = _snap_to_mask(mask, int(torso[0] * 0.72 + l_hand[0] * 0.28), int(torso[1] * 0.8 + l_hand[1] * 0.2))
+    l_elbow = _snap_to_mask(mask, (l_shoulder[0] + l_hand[0]) // 2, (l_shoulder[1] + l_hand[1]) // 2)
+
+    r_hip = _snap_to_mask(mask, int(hip[0] * 0.78 + r_foot[0] * 0.22), hip[1])
+    r_knee = _snap_to_mask(mask, (r_hip[0] + r_foot[0]) // 2, (r_hip[1] + r_foot[1]) // 2)
+
+    l_hip = _snap_to_mask(mask, int(hip[0] * 0.78 + l_foot[0] * 0.22), hip[1])
+    l_knee = _snap_to_mask(mask, (l_hip[0] + l_foot[0]) // 2, (l_hip[1] + l_foot[1]) // 2)
 
     skeleton = [
-        {"name": "root", "parent": None, "loc": [cx, hip_y]},
-        {"name": "hip", "parent": "root", "loc": [cx, hip_y]},
-        {"name": "torso", "parent": "hip", "loc": [cx, torso_y]},
-        {"name": "neck", "parent": "torso", "loc": [cx, neck_y]},
-        {"name": "right_shoulder", "parent": "torso", "loc": [r_sh_x, torso_y]},
-        {"name": "right_elbow", "parent": "right_shoulder", "loc": [r_elbow_x, elbow_y]},
-        {"name": "right_hand", "parent": "right_elbow", "loc": [r_hand_x, hand_y]},
-        {"name": "left_shoulder", "parent": "torso", "loc": [l_sh_x, torso_y]},
-        {"name": "left_elbow", "parent": "left_shoulder", "loc": [l_elbow_x, elbow_y]},
-        {"name": "left_hand", "parent": "left_elbow", "loc": [l_hand_x, hand_y]},
-        {"name": "right_hip", "parent": "root", "loc": [r_hip_x, hip_y]},
-        {"name": "right_knee", "parent": "right_hip", "loc": [r_knee_x, knee_y]},
-        {"name": "right_foot", "parent": "right_knee", "loc": [r_foot_x, foot_y]},
-        {"name": "left_hip", "parent": "root", "loc": [l_hip_x, hip_y]},
-        {"name": "left_knee", "parent": "left_hip", "loc": [l_knee_x, knee_y]},
-        {"name": "left_foot", "parent": "left_knee", "loc": [l_foot_x, foot_y]},
+        {"name": "root", "parent": None, "loc": hip},
+        {"name": "hip", "parent": "root", "loc": hip},
+        {"name": "torso", "parent": "hip", "loc": torso},
+        {"name": "neck", "parent": "torso", "loc": neck},
+        {"name": "right_shoulder", "parent": "torso", "loc": r_shoulder},
+        {"name": "right_elbow", "parent": "right_shoulder", "loc": r_elbow},
+        {"name": "right_hand", "parent": "right_elbow", "loc": r_hand},
+        {"name": "left_shoulder", "parent": "torso", "loc": l_shoulder},
+        {"name": "left_elbow", "parent": "left_shoulder", "loc": l_elbow},
+        {"name": "left_hand", "parent": "left_elbow", "loc": l_hand},
+        {"name": "right_hip", "parent": "root", "loc": r_hip},
+        {"name": "right_knee", "parent": "right_hip", "loc": r_knee},
+        {"name": "right_foot", "parent": "right_knee", "loc": r_foot},
+        {"name": "left_hip", "parent": "root", "loc": l_hip},
+        {"name": "left_knee", "parent": "left_hip", "loc": l_knee},
+        {"name": "left_foot", "parent": "left_knee", "loc": l_foot},
     ]
     return {"width": int(w), "height": int(h), "skeleton": skeleton}
 
 
-def animate_image(input_path, output_gif_path, motion_key="jesse_dance"):
+def build_skeleton_from_user_joints(mask, crop_info, user_joints):
+    """
+    Build exact 16-joint AnimatedDrawings skeleton from 7 user-placed normalized points:
+    head, torso, hip, r_hand, l_hand, r_foot, l_foot (in 0..1 coordinates of original input image).
+    """
+    h, w = mask.shape[:2]
+
+    def to_crop(key, fallback):
+        pt = user_joints.get(key)
+        if not pt or len(pt) < 2:
+            return fallback
+        ox = float(pt[0]) * crop_info["orig_w"]
+        oy = float(pt[1]) * crop_info["orig_h"]
+        cx = int(round((ox - crop_info["x1"]) * crop_info["scale"]))
+        cy = int(round((oy - crop_info["y1"]) * crop_info["scale"]))
+        return [max(2, min(w - 3, cx)), max(2, min(h - 3, cy))]
+
+    def lerp(a, b, t):
+        return [int(round(a[0] + (b[0] - a[0]) * t)), int(round(a[1] + (b[1] - a[1]) * t))]
+
+    neck = to_crop("head", [w // 2, int(h * 0.28)])
+    torso = to_crop("torso", [w // 2, int(h * 0.45)])
+    hip = to_crop("hip", [w // 2, int(h * 0.65)])
+    r_hand = to_crop("r_hand", [int(w * 0.15), int(h * 0.48)])
+    l_hand = to_crop("l_hand", [int(w * 0.85), int(h * 0.48)])
+    r_foot = to_crop("r_foot", [int(w * 0.34), int(h * 0.90)])
+    l_foot = to_crop("l_foot", [int(w * 0.66), int(h * 0.90)])
+
+    r_shoulder = lerp(torso, r_hand, 0.28)
+    r_elbow = lerp(torso, r_hand, 0.64)
+    l_shoulder = lerp(torso, l_hand, 0.28)
+    l_elbow = lerp(torso, l_hand, 0.64)
+
+    r_hip = lerp(hip, r_foot, 0.22)
+    r_knee = lerp(hip, r_foot, 0.60)
+    l_hip = lerp(hip, l_foot, 0.22)
+    l_knee = lerp(hip, l_foot, 0.60)
+
+    skeleton = [
+        {"name": "root", "parent": None, "loc": hip},
+        {"name": "hip", "parent": "root", "loc": hip},
+        {"name": "torso", "parent": "hip", "loc": torso},
+        {"name": "neck", "parent": "torso", "loc": neck},
+        {"name": "right_shoulder", "parent": "torso", "loc": r_shoulder},
+        {"name": "right_elbow", "parent": "right_shoulder", "loc": r_elbow},
+        {"name": "right_hand", "parent": "right_elbow", "loc": r_hand},
+        {"name": "left_shoulder", "parent": "torso", "loc": l_shoulder},
+        {"name": "left_elbow", "parent": "left_shoulder", "loc": l_elbow},
+        {"name": "left_hand", "parent": "left_elbow", "loc": l_hand},
+        {"name": "right_hip", "parent": "root", "loc": r_hip},
+        {"name": "right_knee", "parent": "right_hip", "loc": r_knee},
+        {"name": "right_foot", "parent": "right_knee", "loc": r_foot},
+        {"name": "left_hip", "parent": "root", "loc": l_hip},
+        {"name": "left_knee", "parent": "left_hip", "loc": l_knee},
+        {"name": "left_foot", "parent": "left_knee", "loc": l_foot},
+    ]
+    return {"width": int(w), "height": int(h), "skeleton": skeleton}
+
+
+def animate_image(input_path, output_gif_path, motion_key="jesse_dance", user_joints=None):
     img = cv2.imread(input_path, cv2.IMREAD_UNCHANGED)
     if img is None:
         raise ValueError(f"Could not read input image: {input_path}")
 
-    tex, mask = extract_character_and_mask(img)
-    char_cfg = estimate_skeleton(mask)
+    tex, mask, crop_info = extract_character_and_mask(img)
+    if user_joints:
+        char_cfg = build_skeleton_from_user_joints(mask, crop_info, user_joints)
+    else:
+        char_cfg = estimate_skeleton(mask)
 
     motion_rel, retarget_rel = VALID_MOTIONS.get(motion_key, VALID_MOTIONS["jesse_dance"])
     motion_abs = os.path.join(REPO_DIR, motion_rel)
@@ -256,6 +362,15 @@ def animate_image(input_path, output_gif_path, motion_key="jesse_dance"):
                 return _orig_create_window(*args, **kwargs)
             glfw.create_window = _hidden_create_window
 
+            # Keep character centered horizontally in frame (prevents zombie/dance from walking off-screen!)
+            from animated_drawings.model.retargeter import Retargeter
+            _orig_get_frame = Retargeter.get_retargeted_frame_data
+            def _centered_get_frame(self, time):
+                orientations, joint_depths, root_pos = _orig_get_frame(self, time)
+                root_pos[0] = 0.0
+                return orientations, joint_depths, root_pos
+            Retargeter.get_retargeted_frame_data = _centered_get_frame
+
             from animated_drawings import render
             render.start(mvc_path)
         finally:
@@ -273,5 +388,7 @@ if __name__ == "__main__":
     parser.add_argument("--input", required=True)
     parser.add_argument("--output", required=True)
     parser.add_argument("--motion", default="jesse_dance")
+    parser.add_argument("--joints", default=None)
     args = parser.parse_args()
-    animate_image(args.input, args.output, args.motion)
+    parsed_joints = json.loads(args.joints) if args.joints else None
+    animate_image(args.input, args.output, args.motion, parsed_joints)

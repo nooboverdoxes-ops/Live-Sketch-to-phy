@@ -21,6 +21,7 @@ class PhysicsRenderer {
     this.particles = [];
     this.portals = [];
     this.badges = [];
+    this.eraserCursor = null; // { x, y, radius } when hovering/dragging brush eraser
     this.time = 0;
 
     // Deep Space sky stars & shooting stars
@@ -163,6 +164,7 @@ class PhysicsRenderer {
     this._drawPortals(ctx);
     this._updateAndDrawParticles(ctx);
     this._drawBadges(ctx);
+    this._drawEraserCursor(ctx);
 
     ctx.restore();
   }
@@ -319,6 +321,21 @@ class PhysicsRenderer {
     for (const s of b.strokes || []) {
       const pts = s.points;
       if (!pts || pts.length === 0) continue;
+      if (s.isEraser) {
+        sctx.save();
+        sctx.globalCompositeOperation = 'destination-out';
+        if (pts.length === 1) {
+          sctx.beginPath();
+          sctx.arc(pts[0].x, pts[0].y, (s.width || 28) / 2, 0, Math.PI * 2);
+          sctx.fill();
+        } else {
+          drawStrokePath(sctx, pts);
+          sctx.lineWidth = s.width || 28;
+          sctx.stroke();
+        }
+        sctx.restore();
+        continue;
+      }
       const color = s.color || b.color || '#60A5FA';
       if (pts.length === 1) {
         sctx.beginPath();
@@ -345,7 +362,7 @@ class PhysicsRenderer {
     pfCtx.strokeStyle = '#F6F3EB';
     for (const s of b.strokes || []) {
       const pts = s.points;
-      if (!pts || pts.length === 0) continue;
+      if (!pts || pts.length === 0 || s.isEraser) continue;
       if (pts.length === 1) {
         pfCtx.beginPath();
         pfCtx.arc(pts[0].x, pts[0].y, 14, 0, Math.PI * 2);
@@ -359,6 +376,21 @@ class PhysicsRenderer {
       if (pts.length >= 4 && Math.hypot(pts[0].x - pts[pts.length - 1].x, pts[0].y - pts[pts.length - 1].y) < 75) {
         pfCtx.closePath();
         pfCtx.fill();
+      }
+    }
+    // Also punch out eraser strokes from the paper backing cleanly
+    pfCtx.globalCompositeOperation = 'destination-out';
+    for (const s of b.strokes || []) {
+      const pts = s.points;
+      if (!pts || pts.length === 0 || !s.isEraser) continue;
+      if (pts.length === 1) {
+        pfCtx.beginPath();
+        pfCtx.arc(pts[0].x, pts[0].y, (s.width || 28) / 2, 0, Math.PI * 2);
+        pfCtx.fill();
+      } else {
+        drawStrokePath(pfCtx, pts);
+        pfCtx.lineWidth = Math.max(12, (s.width || 28) - 10);
+        pfCtx.stroke();
       }
     }
 
@@ -474,53 +506,94 @@ class PhysicsRenderer {
 
   _drawCreatureDraft(ctx, draft) {
     const strokes = (draft && draft.strokes) || [];
-    const ownerName = (draft && draft.ownerName) || '';
     if (strokes.length === 0) return;
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
 
-    ctx.save();
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
     for (const s of strokes) {
-      if (!s.points || s.points.length === 0) continue;
+      if (s.isEraser || !s.points) continue;
       for (const p of s.points) {
         if (p.x < minX) minX = p.x;
         if (p.y < minY) minY = p.y;
         if (p.x > maxX) maxX = p.x;
         if (p.y > maxY) maxY = p.y;
       }
-      ctx.beginPath();
-      ctx.moveTo(s.points[0].x, s.points[0].y);
-      for (let i = 1; i < s.points.length; i++) ctx.lineTo(s.points[i].x, s.points[i].y);
-      ctx.lineWidth = 8.5;
-      ctx.strokeStyle = s.color || '#60A5FA';
-      ctx.stroke();
     }
+    if (!isFinite(minX)) return;
 
-    if (isFinite(minX)) {
-      const pad = 18;
-      ctx.setLineDash([8, 6]);
-      ctx.lineWidth = 2;
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
-      this._roundRect(ctx, minX - pad, minY - pad, (maxX - minX) + pad * 2, (maxY - minY) + pad * 2, 14);
-      ctx.stroke();
-      ctx.setLineDash([]);
+    // Render draft on an offscreen canvas so brush eraser strokes ('destination-out') erase cleanly!
+    const pad = 28;
+    const dw = Math.max(40, Math.ceil(maxX - minX) + pad * 2);
+    const dh = Math.max(40, Math.ceil(maxY - minY) + pad * 2);
+    if (!this._draftCanvas) this._draftCanvas = document.createElement('canvas');
+    if (this._draftCanvas.width !== dw || this._draftCanvas.height !== dh) {
+      this._draftCanvas.width = dw;
+      this._draftCanvas.height = dh;
+    }
+    const dctx = this._draftCanvas.getContext('2d');
+    dctx.clearRect(0, 0, dw, dh);
+    dctx.save();
+    dctx.translate(-minX + pad, -minY + pad);
+    dctx.lineCap = 'round';
+    dctx.lineJoin = 'round';
 
-      if (ownerName) {
-        const label = `${ownerName} กำลังวาด...`;
-        ctx.font = '600 13px "Inter", "Noto Sans Thai", system-ui, sans-serif';
-        const tw = ctx.measureText(label).width;
-        const cx = (minX + maxX) / 2;
-        const ty = Math.max(26, minY - pad - 16);
-        this._roundRect(ctx, cx - tw / 2 - 10, ty - 11, tw + 20, 22, 11);
-        ctx.fillStyle = '#18181B';
-        ctx.fill();
-        ctx.fillStyle = '#FFFFFF';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(label, cx, ty + 0.5);
+    for (const s of strokes) {
+      const pts = s.points;
+      if (!pts || pts.length === 0) continue;
+      if (s.isEraser) {
+        dctx.save();
+        dctx.globalCompositeOperation = 'destination-out';
+        if (pts.length === 1) {
+          dctx.beginPath();
+          dctx.arc(pts[0].x, pts[0].y, (s.width || 28) / 2, 0, Math.PI * 2);
+          dctx.fill();
+        } else {
+          dctx.beginPath();
+          dctx.moveTo(pts[0].x, pts[0].y);
+          for (let i = 1; i < pts.length; i++) dctx.lineTo(pts[i].x, pts[i].y);
+          dctx.lineWidth = s.width || 28;
+          dctx.stroke();
+        }
+        dctx.restore();
+      } else {
+        dctx.beginPath();
+        if (pts.length === 1) {
+          dctx.arc(pts[0].x, pts[0].y, 4.5, 0, Math.PI * 2);
+          dctx.fillStyle = s.color || '#60A5FA';
+          dctx.fill();
+        } else {
+          dctx.moveTo(pts[0].x, pts[0].y);
+          for (let i = 1; i < pts.length; i++) dctx.lineTo(pts[i].x, pts[i].y);
+          dctx.lineWidth = 8.5;
+          dctx.strokeStyle = s.color || '#60A5FA';
+          dctx.stroke();
+        }
       }
     }
+    dctx.restore();
+
+    ctx.save();
+    ctx.drawImage(this._draftCanvas, minX - pad, minY - pad);
+    const framePad = 18;
+    ctx.setLineDash([8, 6]);
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
+    this._roundRect(ctx, minX - framePad, minY - framePad, (maxX - minX) + framePad * 2, (maxY - minY) + framePad * 2, 14);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
+  }
+
+  _drawEraserCursor(ctx) {
+    if (!this.eraserCursor) return;
+    const { x, y, radius } = this.eraserCursor;
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(x, y, radius, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+    ctx.stroke();
     ctx.restore();
   }
 

@@ -140,7 +140,7 @@
   socket.on('world:state', (state) => {
     renderer.setFullState(state);
     if (levelTitle) levelTitle.textContent = 'Space Sketch Studio';
-    if (levelHint) levelHint.textContent = 'วาดตัวละครแล้วกด "เต้นจริง (Meta AI)" เพื่อดูตัวละครเต้นบนจอใหญ่';
+    if (levelHint) levelHint.textContent = 'วาดตัวละครแล้วกด "สร้างอนิเมชัน" เพื่อส่งขึ้นจอใหญ่';
   });
 
   socket.on('world:tick', (dynamic) => {
@@ -149,24 +149,6 @@
 
   socket.on('world:settings', () => {
     renderer.theme = 'paper';
-  });
-
-  socket.on('stroke:live', (payload) => {
-    const key = `${payload.senderId}:${payload.strokeId}`;
-    renderer.setLiveStroke(key, payload);
-  });
-
-  socket.on('stroke:clear-live', (payload) => {
-    const key = `${payload.senderId}:${payload.strokeId}`;
-    renderer.clearLiveStroke(key);
-  });
-
-  socket.on('creature:draft', ({ senderId, strokes, ownerName }) => {
-    renderer.setCreatureDraft(senderId, strokes, ownerName || '');
-  });
-
-  socket.on('creature:clear-draft', ({ senderId }) => {
-    renderer.clearCreatureDraft(senderId);
   });
 
   socket.on('body:added', ({ body, badge, isCreature }) => {

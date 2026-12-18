@@ -22,19 +22,10 @@
       </div>
 
       <div class="hud-group">
-        <button id="btnPlayPause" class="hud-btn" title="หยุด/เล่นฟิสิกส์">หยุด</button>
-        <button id="btnUndo" class="hud-btn" title="ย้อนกลับ">
-          <svg class="ico" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11"/></svg>
-        </button>
-        <button id="btnClear" class="hud-btn warn" title="ล้างทั้งหมด">
+        <button id="btnClear" class="hud-btn danger" title="ล้างฉากทั้งหมด">
           <svg class="ico" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
+          <span>ล้างฉาก</span>
         </button>
-        <button id="btnReset" class="hud-btn danger" title="รีเซ็ตด่าน">
-          <svg class="ico" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
-        </button>
-        <button id="btnGravity" class="hud-btn" title="แรงโน้มถ่วง">โลก</button>
-        <button id="btnBouncy" class="hud-btn" title="โหมดเด้ง">เด้ง</button>
-        <button id="btnSlowMo" class="hud-btn" title="สโลว์โมชัน">สโลว์</button>
         <button id="btnSound" class="hud-btn" title="เปิด/ปิดเสียง">
           <svg class="ico" viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
         </button>
@@ -43,7 +34,7 @@
 
     <!-- Drawing + Live Physics Canvas -->
     <div class="draw-canvas-wrap">
-      <div id="levelHint" class="hud-hint" style="top:10px;">วาดตัวละครแล้วกด "เต้นจริง (Meta AI)"</div>
+      <div id="levelHint" class="hud-hint" style="top:10px;">วาดตัวละครแล้วกด "สร้างอนิเมชัน"</div>
       <canvas id="physicsCanvas"></canvas>
     </div>
 
@@ -51,7 +42,7 @@
     <div class="draw-bottom-area">
       <!-- Creature Action Bar -->
       <div id="creatureBar" class="creature-bar show">
-        <select id="motionSelect" class="hud-select" style="font-size:14px; padding:6px 10px;" title="เลือกท่าเต้น">
+        <select id="motionSelect" class="hud-select" style="font-size:14px; padding:6px 10px;" title="เลือกท่าทาง">
           <option value="jesse_dance">ท่าเต้น</option>
           <option value="wave_hello">โบกมือ</option>
           <option value="jumping">กระโดด</option>
@@ -61,10 +52,10 @@
         </select>
         <button id="btnAnimateMeta" class="btn-bring-life" disabled>
           <svg class="ico" viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3"/></svg>
-          <span>เต้นจริง (Meta AI)</span>
+          <span>สร้างอนิเมชัน</span>
         </button>
         <button id="btnBringToLife" class="hud-btn" style="border-color:var(--border);" disabled>ปล่อยลอย</button>
-        <button id="btnClearDraft" class="hud-btn danger" style="padding:7px 10px;" title="ล้างภาพร่าง">ล้าง</button>
+        <button id="btnClearDraft" class="hud-btn danger" style="padding:7px 10px;" title="ล้างภาพร่าง">ล้างร่าง</button>
       </div>
 
       <!-- 2-Row Tool & Color Dock -->
@@ -86,26 +77,18 @@
               <svg class="ico" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11"/></svg>
               <span>ย้อนกลับ</span>
             </button>
-            <button class="tool-btn compact-tool" data-tool="eraser" title="ยางลบ">
+            <button class="tool-btn compact-tool" data-tool="eraser" title="ยางลบ (ลากผ่านเส้นที่วาดหรือวัตถุเพื่อลบ)">
               <svg class="ico" viewBox="0 0 24 24"><path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21"/><path d="M22 21H7"/><path d="m5 11 9 9"/></svg>
-              <span class="t-label">ลบ</span>
+              <span class="t-label">ยางลบ</span>
             </button>
           </div>
         </div>
 
         <!-- Row 2: Focused Core Drawing Tools -->
         <div class="dock-row dock-row-tools" id="toolGroup">
-          <button class="tool-btn active" data-tool="creature" title="วาดสัตว์มีชีวิต">
-            <svg class="ico" viewBox="0 0 24 24"><path d="M12 20c4.5 0 8-3.5 8-8 0-3.5-2.5-6.5-6-7.5L12 2l-2 2.5C6.5 5.5 4 8.5 4 12c0 4.5 3.5 8 8 8Z"/><circle cx="9.5" cy="11.5" r="1"/><circle cx="14.5" cy="11.5" r="1"/></svg>
-            <span class="t-label">วาดสัตว์</span>
-          </button>
-          <button class="tool-btn" data-tool="smart" title="ปากกาวาดวัตถุ">
+          <button class="tool-btn active" data-tool="creature" title="ปากกาวาดตัวละคร">
             <svg class="ico" viewBox="0 0 24 24"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>
             <span class="t-label">ปากกา</span>
-          </button>
-          <button class="tool-btn" data-tool="dynamic" title="วาดวัตถุตกได้">
-            <svg class="ico" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/></svg>
-            <span class="t-label">วัตถุตก</span>
           </button>
           <button class="tool-btn" data-tool="grab" title="จับลากวัตถุ">
             <svg class="ico" viewBox="0 0 24 24"><path d="M18 11V6a2 2 0 0 0-4 0v4"/><path d="M14 10V4a2 2 0 0 0-4 0v6"/><path d="M10 10.5V6a2 2 0 0 0-4 0v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.8-5.9-2.2L3.3 17a2 2 0 0 1 2.8-2.8L8 16"/></svg>
@@ -120,13 +103,28 @@
       </div>
     </div>
 
+    <!-- Interactive 7-Dot Skeleton Rigger Modal (Drag dots onto neck/hands/feet for 100% accurate animation!) -->
+    <div id="rigModal" class="victory-overlay">
+      <div class="victory-card" style="width:430px; padding:20px 22px;">
+        <h2>วางจุดข้อต่อให้ตรงตัวละคร</h2>
+        <p style="margin-bottom:10px;">ลากจุด คอ · อก · มือ · เอว · เท้า ให้ตรงข้อต่อ แล้วกดสร้างอนิเมชัน</p>
+        <div style="background:#0E1525; border-radius:14px; padding:8px; margin-bottom:14px; display:flex; align-items:center; justify-content:center; border:1px solid var(--border);">
+          <canvas id="rigCanvas" width="340" height="340" style="width:min(340px, 78vw); height:min(340px, 78vw); touch-action:none; cursor:grab; border-radius:8px;"></canvas>
+        </div>
+        <div class="victory-actions">
+          <button id="btnCancelRig" class="hud-btn" style="border-color:var(--border);">กลับไปแก้รูป</button>
+          <button id="btnConfirmRig" class="hud-btn success">สร้างอนิเมชัน</button>
+        </div>
+      </div>
+    </div>
+
     <!-- Loading & Character Preview Modal (Before releasing to Big Screen Stage!) -->
     <div id="animateModal" class="victory-overlay">
       <div class="victory-card" style="width:400px;">
         <!-- State 1: Loading -->
         <div id="animateLoadingView">
           <div class="studio-spinner"></div>
-          <h2>กำลังสร้างท่าเต้น...</h2>
+          <h2>กำลังสร้างอนิเมชัน...</h2>
           <p id="animateStatusText">กำลังใส่กระดูกและเรนเดอร์ตัวละครของคุณ (ประมาณ 8-12 วินาที)</p>
           <div class="progress-track">
             <div id="animateProgressFill" class="progress-fill"></div>
@@ -168,7 +166,7 @@
         <div class="victory-actions">
           <button id="btnCancelScan" class="hud-btn" style="border-color:var(--border);">ยกเลิก</button>
           <button id="btnConfirmScan" class="hud-btn" style="border-color:var(--border);">ปล่อยลอย</button>
-          <button id="btnAnimateScan" class="hud-btn success">เต้นจริง (Meta AI)</button>
+          <button id="btnAnimateScan" class="hud-btn success">สร้างอนิเมชัน</button>
         </div>
       </div>
     </div>
