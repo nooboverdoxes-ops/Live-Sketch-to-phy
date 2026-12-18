@@ -11,9 +11,30 @@ const { PhysicsWorld } = require('./physics/world');
 
 const PORT = process.env.PORT || 3000;
 const GENERATED_DIR = path.join(__dirname, 'public', 'generated');
-const PYTHON_EXE =
-  process.env.ANIMATED_DRAWINGS_PYTHON ||
-  'C:\\Users\\USER\\miniconda3\\envs\\animated_drawings\\python.exe';
+
+// Auto-detect Python inside Conda/Miniconda/Anaconda on ANY Windows/Mac/Linux machine
+function resolvePythonExe() {
+  if (process.env.ANIMATED_DRAWINGS_PYTHON && fs.existsSync(process.env.ANIMATED_DRAWINGS_PYTHON)) {
+    return process.env.ANIMATED_DRAWINGS_PYTHON;
+  }
+  const home = os.homedir();
+  const candidates = [
+    path.join(home, 'miniconda3', 'envs', 'animated_drawings', 'python.exe'),
+    path.join(home, 'anaconda3', 'envs', 'animated_drawings', 'python.exe'),
+    path.join(home, 'Miniconda3', 'envs', 'animated_drawings', 'python.exe'),
+    path.join(home, 'Anaconda3', 'envs', 'animated_drawings', 'python.exe'),
+    'C:\\ProgramData\\miniconda3\\envs\\animated_drawings\\python.exe',
+    'C:\\ProgramData\\anaconda3\\envs\\animated_drawings\\python.exe',
+    path.join(home, 'miniconda3', 'envs', 'animated_drawings', 'bin', 'python'),
+    path.join(home, 'anaconda3', 'envs', 'animated_drawings', 'bin', 'python')
+  ];
+  for (const p of candidates) {
+    if (fs.existsSync(p)) return p;
+  }
+  return 'python';
+}
+
+const PYTHON_EXE = resolvePythonExe();
 
 fs.mkdirSync(GENERATED_DIR, { recursive: true });
 
@@ -208,6 +229,12 @@ io.on('connection', (socket) => {
     const inPath = path.join(GENERATED_DIR, `${charId}_in.png`);
     const outPath = path.join(GENERATED_DIR, `${charId}.gif`);
 
+    const repoDir = path.join(__dirname, 'AnimatedDrawings');
+    if (!fs.existsSync(repoDir)) {
+      socket.emit('character:error', { message: 'เครื่องนี้ยังไม่ได้ติดตั้ง AnimatedDrawings กรุณารัน .\\setup.ps1 ก่อนครับ' });
+      return;
+    }
+
     fs.writeFileSync(inPath, Buffer.from(match[1], 'base64'));
     isAnimatingNow = true;
     socket.emit('character:rendering', { active: true, ownerName });
@@ -217,6 +244,14 @@ io.on('connection', (socket) => {
       [path.join(__dirname, 'animate_bridge.py'), '--input', inPath, '--output', outPath, '--motion', motion],
       { cwd: __dirname }
     );
+
+    proc.on('error', (err) => {
+      isAnimatingNow = false;
+      try { fs.unlinkSync(inPath); } catch (_) {}
+      socket.emit('character:rendering', { active: false, ownerName });
+      console.error('[AnimatedDrawings] Spawn error:', err.message);
+      socket.emit('character:error', { message: 'ไม่พบ Python สำหรับ AnimatedDrawings กรุณารัน .\\setup.ps1 บนเครื่องนี้ก่อนครับ' });
+    });
 
     let stderrBuf = '';
     let lastPct = -1;
