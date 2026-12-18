@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Stage — Live Sketch-to-Physics</title>
+  <link rel="stylesheet" href="/css/style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Floating HUD -->
+    <div class="top-hud">
+      <div class="hud-group">
+        <span id="connDot" class="status-dot"></span>
+        <span class="hud-title" id="levelTitle">Live Sketch-to-Physics</span>
+      </div>
+
+      <div class="hud-group">
+        <span id="ipadBadge" class="meta-pill">ผู้วาด 0 คน</span>
+        <button id="btnReset" class="hud-btn" title="ล้างฉาก">
+          <svg class="ico" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
+          <span>ล้างฉาก</span>
+        </button>
+        <button id="btnSound" class="hud-btn" title="เปิด/ปิดเสียง">
+          <svg class="ico" viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+        </button>
+        <button id="btnToggleQR" class="hud-btn active" title="แสดง/ซ่อน QR Code">
+          <svg class="ico" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3zM20 14v3h-3M14 20h6"/></svg>
+          <span>QR</span>
+        </button>
+        <button id="btnFullscreen" class="hud-btn" title="เต็มจอ">
+          <svg class="ico" viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <div id="levelHint" class="hud-hint">กำลังเชื่อมต่อ...</div>
+
+    <!-- Main 16:9 Physics Canvas + Live Meta AnimatedDrawings Layer -->
+    <div class="canvas-wrap">
+      <canvas id="physicsCanvas"></canvas>
+      <div id="dancerLayer" style="position:absolute; inset:0; pointer-events:none; overflow:hidden; z-index:12;"></div>
+    </div>
+
+    <!-- Collapsible QR Code Card -->
+    <div id="stageQrCard" class="stage-qr-card">
+      <div class="qr-caption">สแกนเพื่อร่วมวาด</div>
+      <img id="stageQrImg" alt="Scan to Draw" src="" />
+      <div id="stageQrUrl" class="qr-sub">...</div>
+    </div>
+  </div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script src="/js/sound.js"></script>
+  <script src="/js/renderer.js"></script>
+  <script src="/js/stage.js"></script>
+</body>
+</html>

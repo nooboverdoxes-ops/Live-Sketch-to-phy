@@ -1,0 +1,17 @@
+{
+  "name": "live-sketch-to-physics",
+  "version": "1.0.0",
+  "description": "Live Sketch-to-Physics Open House Demo — Draw on iPad, watch physics come alive on the big screen in real time",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "matter-js": "^0.20.0",
+    "poly-decomp": "^0.3.0",
+    "qrcode": "^1.5.4",
+    "socket.io": "^4.8.1"
+  }
+}

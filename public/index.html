@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Live Sketch-to-Physics</title>
+  <link rel="stylesheet" href="/css/style.css" />
+</head>
+<body class="launcher-body">
+  <div class="launcher-card">
+    <div class="launcher-header">
+      <div class="badge-pill">Open House Interactive Demo</div>
+      <h1>Live Sketch-to-Physics</h1>
+      <p>วาดภาพบน iPad หรือมือถือ แล้วซิงค์ขึ้นจอใหญ่ให้วัตถุและสิ่งมีชีวิตเคลื่อนไหวแบบ Real-time</p>
+    </div>
+
+    <div class="launcher-grid">
+      <div class="role-cards">
+        <a href="/stage" class="role-btn role-primary">
+          <div class="role-icon-box">
+            <svg class="ico" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
+          </div>
+          <div class="role-text">
+            <h2>หน้าจอแสดงผล (Stage)</h2>
+            <p>สำหรับต่อจอโปรเจกเตอร์หรือทีวี แสดงผลสด 60fps พร้อม QR Code ให้ผู้เข้าร่วมสแกน</p>
+          </div>
+        </a>
+
+        <a href="/draw" class="role-btn">
+          <div class="role-icon-box">
+            <svg class="ico" viewBox="0 0 24 24"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>
+          </div>
+          <div class="role-text">
+            <h2>กระดานวาดรูป (iPad / มือถือ)</h2>
+            <p>รองรับ Apple Pencil และระบบสัมผัส วาดสัตว์ให้มีชีวิตหรือสร้างกลไกฟิสิกส์ร่วมกันหลายคน</p>
+          </div>
+        </a>
+      </div>
+
+      <div class="qr-panel">
+        <div class="qr-panel-title">สแกนเพื่อเข้าร่วมวาด</div>
+        <img id="qrImg" alt="QR Code" src="" />
+        <div id="drawUrlText" class="qr-url">กำลังโหลด...</div>
+      </div>
+    </div>
+
+    <div class="tips-bar">
+      <span>เชื่อมต่อคอมพิวเตอร์และ iPad / มือถือเข้า Wi-Fi วงเดียวกัน</span>
+      <span id="clientsStatus">กำลังเชื่อมต่อ...</span>
+    </div>
+  </div>
+
+  <script>
+    async function loadInfo() {
+      try {
+        const res = await fetch('/api/info');
+        const data = await res.json();
+        document.getElementById('qrImg').src = data.qrDataUrl;
+        document.getElementById('drawUrlText').textContent = data.drawUrl;
+        document.getElementById('clientsStatus').textContent =
+          `ออนไลน์ · จอใหญ่ ${data.clients.stages} · ผู้วาด ${data.clients.ipads}`;
+      } catch (e) {
+        document.getElementById('drawUrlText').textContent = 'ไม่สามารถโหลดข้อมูลเครือข่ายได้';
+      }
+    }
+    loadInfo();
+    setInterval(loadInfo, 4000);
+  </script>
+</body>
+</html>

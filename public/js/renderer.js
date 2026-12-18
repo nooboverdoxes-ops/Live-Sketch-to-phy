@@ -1,0 +1,611 @@
+// Clean Editorial Deep Space Canvas Renderer (60fps, Zero-G, Paper Cutout & Smooth Bezier Strokes)
+
+class PhysicsRenderer {
+  constructor(canvas) {
+    this.canvas = canvas;
+    this.ctx = canvas.getContext('2d');
+    this.worldWidth = 1600;
+    this.worldHeight = 900;
+
+    this.scale = 1;
+    this.offsetX = 0;
+    this.offsetY = 0;
+
+    // World entities
+    this.bodies = new Map();
+    this.liveStrokes = new Map();
+    this.creatureDrafts = new Map();
+    this.creatureSprites = new Map();
+
+    // Visual FX
+    this.particles = [];
+    this.portals = [];
+    this.badges = [];
+    this.time = 0;
+
+    // Deep Space sky stars & shooting stars
+    this.bgStars = Array.from({ length: 135 }, () => ({
+      x: Math.random() * 1600,
+      y: Math.random() * 900,
+      r: 0.7 + Math.random() * 1.8,
+      phase: Math.random() * Math.PI * 2,
+      speed: 0.8 + Math.random() * 2.2,
+      alpha: 0.3 + Math.random() * 0.6
+    }));
+    this.shootingStars = [];
+
+    window.addEventListener('resize', () => this.resize());
+    this.resize();
+  }
+
+  resize() {
+    const rect = this.canvas.parentElement
+      ? this.canvas.parentElement.getBoundingClientRect()
+      : { width: window.innerWidth, height: window.innerHeight };
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    this.canvas.width = Math.max(1, Math.floor(rect.width * dpr));
+    this.canvas.height = Math.max(1, Math.floor(rect.height * dpr));
+    this.canvas.style.width = `${rect.width}px`;
+    this.canvas.style.height = `${rect.height}px`;
+
+    this.scale = Math.min(rect.width / this.worldWidth, rect.height / this.worldHeight);
+    this.offsetX = (rect.width - this.worldWidth * this.scale) / 2;
+    this.offsetY = (rect.height - this.worldHeight * this.scale) / 2;
+    this.dpr = dpr;
+    this.cssWidth = rect.width;
+    this.cssHeight = rect.height;
+  }
+
+  screenToWorld(clientX, clientY) {
+    const rect = this.canvas.getBoundingClientRect();
+    return {
+      x: (clientX - rect.left - this.offsetX) / this.scale,
+      y: (clientY - rect.top - this.offsetY) / this.scale
+    };
+  }
+
+  setFullState(state) {
+    this.worldWidth = state.worldWidth || 1600;
+    this.worldHeight = state.worldHeight || 900;
+    this.bodies.clear();
+    this.creatureSprites.clear();
+    for (const b of state.bodies || []) this.bodies.set(b.id, b);
+    this.resize();
+  }
+
+  applyTick(dynamicList) {
+    for (const [id, x, y, angle] of dynamicList) {
+      const b = this.bodies.get(id);
+      if (b) { b.x = x; b.y = y; b.angle = angle; }
+    }
+  }
+
+  addBody(body, badge) {
+    this.bodies.set(body.id, body);
+    if (badge && (badge.labelTh || badge.label)) {
+      this.badges.push({
+        x: badge.x,
+        y: badge.y,
+        text: badge.labelTh || badge.label,
+        color: badge.color || '#60A5FA',
+        born: performance.now(),
+        duration: 1300
+      });
+    }
+    if (body.kind === 'creature') {
+      this.portals.push({
+        x: body.x,
+        y: body.y,
+        r: Math.max(body.width || 90, body.height || 90) * 0.65,
+        color: body.color || '#60A5FA',
+        born: performance.now(),
+        duration: 850
+      });
+    }
+    this.spawnBurst(body.x, body.y, body.color || '#60A5FA', body.kind === 'creature' ? 18 : 10);
+  }
+
+  removeEntities({ removedBodies = [] }) {
+    for (const rb of removedBodies) {
+      const existing = this.bodies.get(rb.id);
+      if (existing) {
+        this.spawnBurst(existing.x, existing.y, existing.color || '#94A3B8', 12);
+        this.bodies.delete(rb.id);
+        this.creatureSprites.delete(rb.id);
+      }
+    }
+  }
+
+  spawnBurst(x, y, color = '#F59E0B', count = 10) {
+    for (let i = 0; i < count; i++) {
+      const ang = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.5;
+      const spd = 1.2 + Math.random() * 4.2;
+      this.particles.push({
+        x, y,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd,
+        r: 2.5 + Math.random() * 3.5,
+        color,
+        life: 1,
+        decay: 0.026 + Math.random() * 0.02
+      });
+    }
+  }
+
+  setLiveStroke(key, payload) { this.liveStrokes.set(key, payload); }
+  clearLiveStroke(key) { this.liveStrokes.delete(key); }
+
+  setCreatureDraft(senderId, strokes, ownerName = '') {
+    if (!strokes || strokes.length === 0) this.creatureDrafts.delete(senderId);
+    else this.creatureDrafts.set(senderId, { strokes, ownerName });
+  }
+  clearCreatureDraft(senderId) { this.creatureDrafts.delete(senderId); }
+
+  render() {
+    this.time += 0.016;
+    const ctx = this.ctx;
+
+    ctx.save();
+    ctx.scale(this.dpr, this.dpr);
+    ctx.fillStyle = '#0B101D';
+    ctx.fillRect(0, 0, this.cssWidth, this.cssHeight);
+
+    ctx.translate(this.offsetX, this.offsetY);
+    ctx.scale(this.scale, this.scale);
+    ctx.beginPath();
+    ctx.rect(0, 0, this.worldWidth, this.worldHeight);
+    ctx.clip();
+
+    this._drawSpaceBackground(ctx);
+    for (const b of this.bodies.values()) this._drawBody(ctx, b);
+    for (const draft of this.creatureDrafts.values()) this._drawCreatureDraft(ctx, draft);
+    for (const stroke of this.liveStrokes.values()) this._drawLiveStroke(ctx, stroke);
+    this._drawPortals(ctx);
+    this._updateAndDrawParticles(ctx);
+    this._drawBadges(ctx);
+
+    ctx.restore();
+  }
+
+  _drawSpaceBackground(ctx) {
+    const sky = ctx.createLinearGradient(0, 0, 0, this.worldHeight);
+    sky.addColorStop(0, '#0E1525');
+    sky.addColorStop(0.6, '#131D33');
+    sky.addColorStop(1, '#1A2642');
+    ctx.fillStyle = sky;
+    ctx.fillRect(0, 0, this.worldWidth, this.worldHeight);
+
+    // Soft editorial nebula tints
+    const neb1 = ctx.createRadialGradient(340, 260, 20, 340, 260, 420);
+    neb1.addColorStop(0, 'rgba(96, 165, 250, 0.09)');
+    neb1.addColorStop(1, 'rgba(96, 165, 250, 0)');
+    ctx.fillStyle = neb1;
+    ctx.fillRect(0, 0, this.worldWidth, this.worldHeight);
+
+    const neb2 = ctx.createRadialGradient(1260, 650, 20, 1260, 650, 440);
+    neb2.addColorStop(0, 'rgba(244, 180, 110, 0.07)');
+    neb2.addColorStop(1, 'rgba(244, 180, 110, 0)');
+    ctx.fillStyle = neb2;
+    ctx.fillRect(0, 0, this.worldWidth, this.worldHeight);
+
+    // Twinkling stars
+    for (const s of this.bgStars) {
+      const tw = 0.55 + 0.45 * Math.sin(this.time * s.speed + s.phase);
+      ctx.fillStyle = `rgba(248, 250, 252, ${s.alpha * tw})`;
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Occasional shooting star
+    if (Math.random() < 0.006 && this.shootingStars.length < 2) {
+      this.shootingStars.push({
+        x: 200 + Math.random() * 1200,
+        y: 40 + Math.random() * 260,
+        vx: 9 + Math.random() * 5,
+        vy: 3.5 + Math.random() * 2.5,
+        life: 1
+      });
+    }
+    for (let i = this.shootingStars.length - 1; i >= 0; i--) {
+      const st = this.shootingStars[i];
+      st.x += st.vx;
+      st.y += st.vy;
+      st.life -= 0.022;
+      if (st.life <= 0) { this.shootingStars.splice(i, 1); continue; }
+      const grad = ctx.createLinearGradient(st.x, st.y, st.x - st.vx * 8, st.y - st.vy * 8);
+      grad.addColorStop(0, `rgba(255, 255, 255, ${st.life * 0.9})`);
+      grad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+      ctx.strokeStyle = grad;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(st.x, st.y);
+      ctx.lineTo(st.x - st.vx * 8, st.y - st.vy * 8);
+      ctx.stroke();
+    }
+
+    // Ringed Saturn (top-right)
+    ctx.save();
+    ctx.translate(1355, 195);
+    ctx.rotate(-0.24);
+    ctx.strokeStyle = 'rgba(226, 200, 158, 0.35)';
+    ctx.lineWidth = 10;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 108, 24, 0, Math.PI, Math.PI * 2);
+    ctx.stroke();
+    const satGrad = ctx.createRadialGradient(-18, -18, 8, 0, 0, 56);
+    satGrad.addColorStop(0, '#E9C89B');
+    satGrad.addColorStop(0.7, '#C69463');
+    satGrad.addColorStop(1, '#7C5438');
+    ctx.fillStyle = satGrad;
+    ctx.beginPath();
+    ctx.arc(0, 0, 54, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(241, 221, 186, 0.62)';
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 108, 24, 0, 0, Math.PI);
+    ctx.stroke();
+    ctx.restore();
+
+    // Quiet Moon (bottom-left)
+    ctx.save();
+    ctx.translate(215, 735);
+    const moonGrad = ctx.createRadialGradient(-24, -24, 10, 0, 0, 82);
+    moonGrad.addColorStop(0, '#CBD5E1');
+    moonGrad.addColorStop(0.75, '#64748B');
+    moonGrad.addColorStop(1, '#334155');
+    ctx.fillStyle = moonGrad;
+    ctx.beginPath();
+    ctx.arc(0, 0, 76, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(30, 41, 59, 0.25)';
+    ctx.beginPath();
+    ctx.arc(-20, -14, 14, 0, Math.PI * 2);
+    ctx.arc(22, 16, 18, 0, Math.PI * 2);
+    ctx.arc(-8, 28, 9, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(1, 1, this.worldWidth - 2, this.worldHeight - 2);
+  }
+
+  _getCreatureSprite(b) {
+    const cached = this.creatureSprites.get(b.id);
+    if (b.imageDataUrl) {
+      if (cached && cached.isImage) return cached;
+      const img = new Image();
+      const entry = {
+        canvas: img,
+        isImage: true,
+        loaded: false,
+        w: Math.max(48, Math.ceil(b.width || 160)),
+        h: Math.max(48, Math.ceil(b.height || 160))
+      };
+      img.onload = () => { entry.loaded = true; };
+      img.src = b.imageDataUrl;
+      this.creatureSprites.set(b.id, entry);
+      return entry;
+    }
+    if (cached) return cached;
+
+    const pad = 34;
+    const canvasW = Math.max(48, Math.ceil(b.width || 90)) + pad * 2;
+    const canvasH = Math.max(48, Math.ceil(b.height || 90)) + pad * 2;
+
+    // 1. Render smooth hand-drawn strokes onto a crisp layer
+    const strokeCanvas = document.createElement('canvas');
+    strokeCanvas.width = canvasW;
+    strokeCanvas.height = canvasH;
+    const sctx = strokeCanvas.getContext('2d');
+    sctx.translate(canvasW / 2, canvasH / 2);
+    sctx.lineCap = 'round';
+    sctx.lineJoin = 'round';
+
+    const drawStrokePath = (ctx2d, pts) => {
+      ctx2d.beginPath();
+      ctx2d.moveTo(pts[0].x, pts[0].y);
+      if (pts.length === 2) {
+        ctx2d.lineTo(pts[1].x, pts[1].y);
+      } else {
+        for (let i = 1; i < pts.length - 1; i++) {
+          ctx2d.quadraticCurveTo(pts[i].x, pts[i].y, (pts[i].x + pts[i + 1].x) / 2, (pts[i].y + pts[i + 1].y) / 2);
+        }
+        ctx2d.lineTo(pts[pts.length - 1].x, pts[pts.length - 1].y);
+      }
+    };
+
+    for (const s of b.strokes || []) {
+      const pts = s.points;
+      if (!pts || pts.length === 0) continue;
+      const color = s.color || b.color || '#60A5FA';
+      if (pts.length === 1) {
+        sctx.beginPath();
+        sctx.arc(pts[0].x, pts[0].y, 4.5, 0, Math.PI * 2);
+        sctx.fillStyle = color;
+        sctx.fill();
+        continue;
+      }
+      drawStrokePath(sctx, pts);
+      sctx.lineWidth = 8;
+      sctx.strokeStyle = color;
+      sctx.stroke();
+    }
+
+    // 2. Build warm matte Paper Cutout backing (#F6F3EB die-cut sticker look!)
+    const paperFill = document.createElement('canvas');
+    paperFill.width = canvasW;
+    paperFill.height = canvasH;
+    const pfCtx = paperFill.getContext('2d');
+    pfCtx.translate(canvasW / 2, canvasH / 2);
+    pfCtx.lineCap = 'round';
+    pfCtx.lineJoin = 'round';
+    pfCtx.fillStyle = '#F6F3EB';
+    pfCtx.strokeStyle = '#F6F3EB';
+    for (const s of b.strokes || []) {
+      const pts = s.points;
+      if (!pts || pts.length === 0) continue;
+      if (pts.length === 1) {
+        pfCtx.beginPath();
+        pfCtx.arc(pts[0].x, pts[0].y, 14, 0, Math.PI * 2);
+        pfCtx.fill();
+        continue;
+      }
+      drawStrokePath(pfCtx, pts);
+      pfCtx.lineWidth = 28;
+      pfCtx.stroke();
+      // Fill closed loops with warm paper interior too!
+      if (pts.length >= 4 && Math.hypot(pts[0].x - pts[pts.length - 1].x, pts[0].y - pts[pts.length - 1].y) < 75) {
+        pfCtx.closePath();
+        pfCtx.fill();
+      }
+    }
+
+    // 3. Composite final Paper Cutout Sprite (paper backing + crisp strokes on top)
+    const off = document.createElement('canvas');
+    off.width = canvasW;
+    off.height = canvasH;
+    const octx = off.getContext('2d');
+    octx.shadowColor = 'rgba(0, 0, 0, 0.28)';
+    octx.shadowBlur = 10;
+    octx.shadowOffsetY = 4;
+    octx.drawImage(paperFill, 0, 0);
+    octx.shadowBlur = 0;
+    octx.shadowOffsetY = 0;
+    octx.drawImage(strokeCanvas, 0, 0);
+
+    const entry = { canvas: off, isImage: false, loaded: true, w: canvasW, h: canvasH };
+    this.creatureSprites.set(b.id, entry);
+    return entry;
+  }
+
+  _drawBody(ctx, b) {
+    if (b.kind === 'creature') {
+      const sprite = this._getCreatureSprite(b);
+      const w = b.width || 90;
+      const h = b.height || 90;
+      const t = this.time + (b.seed || 0) * 0.01;
+
+      if (Math.random() < 0.035) {
+        this.particles.push({
+          x: b.x + (Math.random() - 0.5) * w * 0.35,
+          y: b.y + h * 0.3,
+          vx: (Math.random() - 0.5) * 0.4,
+          vy: 0.35 + Math.random() * 0.5,
+          r: 2 + Math.random() * 2,
+          color: 'rgba(226, 232, 240, 0.7)',
+          life: 0.7,
+          decay: 0.022
+        });
+      }
+
+      ctx.save();
+      ctx.translate(b.x, b.y);
+      ctx.rotate(b.angle);
+      if (sprite.loaded) {
+        const pulse = 1 + Math.sin(t * 3.0) * 0.02;
+        ctx.scale(pulse, 2 - pulse);
+        ctx.drawImage(sprite.canvas, -sprite.w / 2, -sprite.h / 2, sprite.w, sprite.h);
+      }
+      ctx.restore();
+
+      if (b.ownerName) {
+        const labelY = b.y + h * 0.55 + 14;
+        ctx.save();
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.font = '600 13px "Inter", "Noto Sans Thai", system-ui, sans-serif';
+        const tw = ctx.measureText(b.ownerName).width;
+        this._roundRect(ctx, b.x - tw / 2 - 8, labelY - 11, tw + 16, 22, 11);
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.94)';
+        ctx.fill();
+        ctx.fillStyle = '#18181B';
+        ctx.fillText(b.ownerName, b.x, labelY + 0.5);
+        ctx.restore();
+      }
+      return;
+    }
+
+    // Standard physics shapes (circle, box, polygon, polyline)
+    const color = b.color || '#60A5FA';
+    ctx.save();
+    ctx.translate(b.x, b.y);
+    ctx.rotate(b.angle);
+
+    if (b.kind === 'circle') {
+      ctx.beginPath();
+      ctx.arc(0, 0, b.radius || 24, 0, Math.PI * 2);
+      ctx.fillStyle = color;
+      ctx.fill();
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = 'rgba(255,255,255,0.6)';
+      ctx.stroke();
+    } else if (b.kind === 'box') {
+      this._roundRect(ctx, -b.width / 2, -b.height / 2, b.width, b.height, 8);
+      ctx.fillStyle = color;
+      ctx.fill();
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = 'rgba(255,255,255,0.5)';
+      ctx.stroke();
+    } else if (b.kind === 'polygon' && b.vertices && b.vertices.length >= 3) {
+      ctx.beginPath();
+      ctx.moveTo(b.vertices[0].x, b.vertices[0].y);
+      for (let i = 1; i < b.vertices.length; i++) ctx.lineTo(b.vertices[i].x, b.vertices[i].y);
+      ctx.closePath();
+      ctx.fillStyle = color;
+      ctx.fill();
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = 'rgba(255,255,255,0.5)';
+      ctx.lineJoin = 'round';
+      ctx.stroke();
+    } else if (b.kind === 'polyline' && b.points && b.points.length >= 2) {
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(b.points[0].x, b.points[0].y);
+      for (let i = 1; i < b.points.length; i++) ctx.lineTo(b.points[i].x, b.points[i].y);
+      ctx.lineWidth = b.thickness || 14;
+      ctx.strokeStyle = color;
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  _drawCreatureDraft(ctx, draft) {
+    const strokes = (draft && draft.strokes) || [];
+    const ownerName = (draft && draft.ownerName) || '';
+    if (strokes.length === 0) return;
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    for (const s of strokes) {
+      if (!s.points || s.points.length === 0) continue;
+      for (const p of s.points) {
+        if (p.x < minX) minX = p.x;
+        if (p.y < minY) minY = p.y;
+        if (p.x > maxX) maxX = p.x;
+        if (p.y > maxY) maxY = p.y;
+      }
+      ctx.beginPath();
+      ctx.moveTo(s.points[0].x, s.points[0].y);
+      for (let i = 1; i < s.points.length; i++) ctx.lineTo(s.points[i].x, s.points[i].y);
+      ctx.lineWidth = 8.5;
+      ctx.strokeStyle = s.color || '#60A5FA';
+      ctx.stroke();
+    }
+
+    if (isFinite(minX)) {
+      const pad = 18;
+      ctx.setLineDash([8, 6]);
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
+      this._roundRect(ctx, minX - pad, minY - pad, (maxX - minX) + pad * 2, (maxY - minY) + pad * 2, 14);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      if (ownerName) {
+        const label = `${ownerName} กำลังวาด...`;
+        ctx.font = '600 13px "Inter", "Noto Sans Thai", system-ui, sans-serif';
+        const tw = ctx.measureText(label).width;
+        const cx = (minX + maxX) / 2;
+        const ty = Math.max(26, minY - pad - 16);
+        this._roundRect(ctx, cx - tw / 2 - 10, ty - 11, tw + 20, 22, 11);
+        ctx.fillStyle = '#18181B';
+        ctx.fill();
+        ctx.fillStyle = '#FFFFFF';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, cx, ty + 0.5);
+      }
+    }
+    ctx.restore();
+  }
+
+  _drawLiveStroke(ctx, stroke) {
+    const pts = stroke.points;
+    if (!pts || pts.length < 2) return;
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(pts[0].x, pts[0].y);
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+    ctx.strokeStyle = stroke.color || '#60A5FA';
+    ctx.lineWidth = 9;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.globalAlpha = 0.85;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  _drawPortals(ctx) {
+    const now = performance.now();
+    for (let i = this.portals.length - 1; i >= 0; i--) {
+      const p = this.portals[i];
+      const t = (now - p.born) / p.duration;
+      if (t > 1) { this.portals.splice(i, 1); continue; }
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, 1 - t);
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.r * (0.4 + t * 1.05), 0, Math.PI * 2);
+      ctx.lineWidth = 4 * (1 - t * 0.6);
+      ctx.strokeStyle = p.color;
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  _updateAndDrawParticles(ctx) {
+    for (let i = this.particles.length - 1; i >= 0; i--) {
+      const p = this.particles[i];
+      p.x += p.vx;
+      p.y += p.vy;
+      p.life -= p.decay;
+      if (p.life <= 0) { this.particles.splice(i, 1); continue; }
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, p.life);
+      ctx.fillStyle = p.color;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.r * p.life, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  _drawBadges(ctx) {
+    const now = performance.now();
+    for (let i = this.badges.length - 1; i >= 0; i--) {
+      const b = this.badges[i];
+      const t = (now - b.born) / b.duration;
+      if (t > 1) { this.badges.splice(i, 1); continue; }
+      const alpha = t < 0.15 ? t / 0.15 : t > 0.7 ? (1 - t) / 0.3 : 1;
+      const y = b.y - t * 38;
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, alpha);
+      ctx.font = '600 15px "Inter", "Noto Sans Thai", system-ui, sans-serif';
+      const tw = ctx.measureText(b.text).width;
+      this._roundRect(ctx, b.x - tw / 2 - 12, y - 14, tw + 24, 28, 14);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.94)';
+      ctx.fill();
+      ctx.fillStyle = '#18181B';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(b.text, b.x, y + 0.5);
+      ctx.restore();
+    }
+  }
+
+  _roundRect(ctx, x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+}
+
+window.PhysicsRenderer = PhysicsRenderer;
