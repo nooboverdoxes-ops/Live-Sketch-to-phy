@@ -713,6 +713,8 @@ svg.ico {
   transition: opacity 0.2s ease;
 }
 
+.victory-overlay:not(.show) { visibility: hidden; }
+
 .victory-overlay.show {
   opacity: 1;
   pointer-events: auto;
@@ -773,9 +775,48 @@ svg.ico {
   border-radius: 10px;
 }
 
-@keyframes dancerFloat {
-  0% { transform: translate(-50%, -50%) translateY(0px) rotate(-1.5deg); }
-  100% { transform: translate(-50%, -50%) translateY(-14px) rotate(1.5deg); }
+[hidden] { display: none !important; }
+
+#dancerLayer {
+  position: absolute;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+#dancerLayer.drafting { opacity: 0.2; }
+
+.dancer {
+  position: absolute;
+  aspect-ratio: 1;
+  will-change: transform;
+  text-align: center;
+}
+
+.dancer img { display: block; width: 100%; }
+.dancer span {
+  position: absolute;
+  top: 84%;
+  left: 50%;
+  transform: translateX(-50%);
+  white-space: nowrap;
+  background: #fff;
+  border-radius: 1em;
+  padding: 2px 8px;
+  font-size: clamp(9px, 1vw, 14px);
+}
+
+.victory-card { max-height: 96dvh; overflow-y: auto; touch-action: pan-y; }
+#scanPreviewImg { color: white; }
+.victory-actions, .creature-bar { flex-wrap: wrap; }
+@media (max-width: 480px) {
+  .creature-bar { gap: 4px; }
+  .btn-bring-life, .creature-bar .hud-btn, .creature-bar select {
+    font-size: 12px !important;
+    padding: 6px !important;
+  }
+  .btn-bring-life svg { display: none; }
+  .victory-card { padding: 16px; }
+  .victory-actions button { padding: 8px; }
 }
 
 .studio-spinner {
@@ -808,3 +849,107 @@ svg.ico {
   border-radius: 999px;
   transition: width 0.2s ease;
 }
+
+/* Live character editor */
+.live-stage { position: absolute; inset: 0; width: 100%; height: 100%; }
+.victory-card.rig-studio {
+  width: 790px;
+  max-width: 96vw;
+  padding: 20px 24px;
+  text-align: left;
+}
+.rig-heading, .rig-tools, .rig-actions, .rig-switch, .rig-motions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.rig-heading h2 { margin: 0; font-size: 21px; }
+.rig-heading .hud-btn { color: var(--ink-muted); }
+.rig-panes { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 12px 0; }
+.rig-tools { height: 42px; }
+.rig-tools .hud-btn, #rigSwitchPane, .rig-actions .hud-btn { border: 1px solid var(--border); }
+.rig-switch { padding: 3px; border-radius: 10px; background: var(--surface-muted); gap: 2px; }
+.rig-switch button, .rig-motions button {
+  padding: 6px 14px;
+  background: transparent;
+  border: none;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-muted);
+  cursor: pointer;
+}
+.rig-switch button[aria-pressed=true] { color: var(--ink); background: white; box-shadow: var(--shadow-sm); }
+.rig-frame {
+  background: radial-gradient(ellipse at 50% 55%, #20365a, #0e1525);
+  border-radius: 16px;
+  overflow: hidden;
+  display: flex;
+  justify-content: center;
+}
+.rig-frame canvas { display: block; width: min(100%, 46dvh); height: auto; aspect-ratio: 1; }
+#rigCanvas { touch-action: none; cursor: grab; }
+#rigCanvas:active { cursor: grabbing; }
+.rig-live { font-size: 14px; font-weight: 600; }
+.rig-live::before {
+  content: ''; display: inline-block; background: #059669; width: 8px; height: 8px;
+  border-radius: 50%; margin-right: 8px;
+}
+#rigMessage { margin: 10px 0; font-size: 13px; }
+#rigMessage.warning { color: #984102; }
+.rig-motions { display: grid; grid-template-columns: repeat(6, 1fr); }
+.rig-motions button { padding: 9px 3px; background: var(--surface-muted); color: var(--ink); }
+.rig-motions button[aria-pressed=true] { background: #172744; color: #fff; }
+.rig-actions { margin-top: 16px; }
+.rig-actions .hud-btn { padding: 10px 16px; justify-content: center; font-weight: 600; }
+.rig-actions .hud-btn.success { background: #047857; color: white; }
+.rig-actions button:disabled { opacity: 0.45; cursor: default; }
+#rigSwitchPane { display: none; }
+@media (max-width: 670px) {
+  .victory-card.rig-studio { padding: 14px; width: 420px; }
+  .rig-heading h2 { font-size: 18px; }
+  .rig-panes { display: block; margin: 6px 0; }
+  .rig-studio:not(.editing) .rig-editor, .rig-studio.editing .rig-preview { display: none; }
+  #rigSwitchPane { display: flex; width: 100%; justify-content: center; font-weight: 600; }
+  .rig-frame canvas { width: min(100%, 43dvh); }
+  .rig-motions { grid-template-columns: repeat(3, 1fr); }
+  .rig-actions .hud-btn { padding: 10px 6px; flex: 1; font-size: 12px; }
+  #rigMessage { min-height: 2.8em; }
+}
+
+.rig-studio.whole-photo .rig-editor { display: none; }
+.rig-studio.whole-photo .rig-panes { display: block; }
+.rig-studio.whole-photo { width: 540px; }
+.rig-studio.whole-photo .rig-motions { grid-template-columns: repeat(3, 1fr); }
+@media (min-width: 671px) {
+  .rig-studio.whole-photo #rigSwitchPane, .rig-studio.whole-edit #rigSwitchPane { display: inline-flex; }
+}
+
+.stage-controls, #myDancers {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.stage-controls { justify-content: center; font-size: 13px; font-weight: 600; }
+.stage-controls label { white-space: nowrap; }
+#myDancers { overflow-x: auto; max-width: 47vw; padding: 2px; }
+#myDancers button {
+  background: #243754; border: 2px solid transparent; border-radius: 9px;
+  padding: 2px; width: 39px; height: 39px; flex-shrink: 0; cursor: pointer;
+}
+#myDancers img { width: 100%; height: 100%; object-fit: contain; }
+#myDancers [aria-pressed=true] { border-color: #38bdf8; box-shadow: 0 0 0 1px #0369a1; }
+#stageMotion { appearance: auto; background: #e6f5ed; color: #065f46; font-size: 14px; padding: 7px; }
+
+.rig-formats { margin-top: 12px; }
+.rig-formats button { flex: 1; padding: 9px 4px; }
+.gif-caption, .gif-mode .rig-switch:not(.rig-formats), .gif-mode .rig-preview,
+.rig-studio.gif-mode #rigSwitchPane { display: none; }
+.rig-studio.gif-mode { width: 540px; }
+.rig-studio.gif-mode .rig-panes, .rig-studio.gif-mode .rig-editor,
+.gif-mode .gif-caption { display: block; }
+.gif-mode .rig-motions { grid-template-columns: repeat(3, 1fr); }
+.gif-caption { font-size: 14px; }
+#rigHint { font-size: 12px; color: var(--ink-muted); max-width: 54%; }
+#gifProgress { font-size: 13px; text-align: center; color: #075985; }

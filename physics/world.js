@@ -1,7 +1,7 @@
 // Unified Zero-G Space Physics World (Matter.js)
 const Matter = require('matter-js');
 const decomp = require('poly-decomp');
-const { recognizeStroke, rdpSimplify, dist } = require('./sketchRecognizer');
+const { recognizeStroke, dist } = require('./sketchRecognizer');
 
 Matter.Common.setDecomp(decomp);
 
@@ -72,6 +72,7 @@ class PhysicsWorld {
   }
 
   reset() {
+    for (const { meta } of this.bodyMeta.values()) this.callbacks.onRemove?.(meta);
     World.clear(this.world, false);
     this.bodyMeta.clear();
     this.creatures.clear();
@@ -201,10 +202,11 @@ class PhysicsWorld {
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
     const cleanedStrokes = [];
     for (const s of strokes) {
-      if (!s.points || s.points.length === 0) continue;
-      const simp = s.points.length > 2 ? rdpSimplify(s.points, 1.8) : s.points.slice();
+      if (!Array.isArray(s?.points) || !s.points.length) return null;
+      if (s.points.some(p => !Number.isFinite(p?.x) || !Number.isFinite(p?.y) ||
+        p.x < 0 || p.y < 0 || p.x > WORLD_WIDTH || p.y > WORLD_HEIGHT)) return null;
       if (!s.isEraser) {
-        for (const p of simp) {
+        for (const p of s.points) {
           if (p.x < minX) minX = p.x;
           if (p.y < minY) minY = p.y;
           if (p.x > maxX) maxX = p.x;
@@ -212,30 +214,29 @@ class PhysicsWorld {
         }
       }
       cleanedStrokes.push({
-        color: s.color || '#60A5FA',
+        color: typeof s.color === 'string' && /^#[0-9a-f]{6}$/i.test(s.color) ? s.color : '#60A5FA',
         isEraser: Boolean(s.isEraser),
-        width: s.width || 30,
-        points: simp
+        width: s.isEraser ? 30 : 8.5,
+        points: s.points
       });
     }
     if (cleanedStrokes.length === 0 || !isFinite(minX)) return null;
 
     const rawW = Math.max(44, maxX - minX);
     const rawH = Math.max(44, maxY - minY);
-    const width = Math.min(320, rawW);
-    const height = Math.min(320, rawH);
+    const scale = Math.min(1, 320 / Math.max(rawW, rawH));
+    const width = Math.max(44, rawW * scale);
+    const height = Math.max(44, rawH * scale);
     const cx = (minX + maxX) / 2;
     const cy = (minY + maxY) / 2;
-    const scaleX = width / rawW;
-    const scaleY = height / rawH;
 
     const localStrokes = cleanedStrokes.map((s) => ({
       color: s.color,
       isEraser: s.isEraser,
-      width: s.width,
+      width: s.width * scale,
       points: s.points.map((p) => ({
-        x: Math.round((p.x - cx) * scaleX * 10) / 10,
-        y: Math.round((p.y - cy) * scaleY * 10) / 10
+        x: Math.round((p.x - cx) * scale * 10) / 10,
+        y: Math.round((p.y - cy) * scale * 10) / 10
       }))
     }));
 
@@ -255,6 +256,7 @@ class PhysicsWorld {
     if (!imageDataUrl || typeof imageDataUrl !== 'string' || !imageDataUrl.startsWith('data:image/')) {
       return null;
     }
+    if (![width, height].every(n => Number.isFinite(n) && n > 0 && n <= 520)) return null;
     const maxTarget = 220;
     const minTarget = 120;
     const rawMax = Math.max(1, width, height);
@@ -263,8 +265,8 @@ class PhysicsWorld {
     return this._spawnSpaceCreature({
       cx: 420 + Math.random() * (WORLD_WIDTH - 840),
       cy: 220 + Math.random() * (WORLD_HEIGHT - 440),
-      width: Math.round(width * scale),
-      height: Math.round(height * scale),
+      width: Math.max(44, Math.round(width * scale)),
+      height: Math.max(44, Math.round(height * scale)),
       color: '#60A5FA',
       imageDataUrl,
       ownerId,
@@ -272,12 +274,22 @@ class PhysicsWorld {
     });
   }
 
-  _spawnSpaceCreature({ cx, cy, width, height, color, strokes = null, imageDataUrl = null, ownerId = null, ownerName = '' }) {
-    const id = this._genId(imageDataUrl ? 'scan' : 'pet');
+  addDancer({ gifUrl = null, live = null, imageDataUrl = null, ownerId, ownerName }) {
+    return this._spawnSpaceCreature({
+      cx: 180 + Math.random() * (WORLD_WIDTH - 360),
+      cy: 180 + Math.random() * (WORLD_HEIGHT - 360),
+      width: 280, height: 280, color: '#60A5FA', gifUrl, live, imageDataUrl, ownerId, ownerName
+    });
+  }
+
+  _spawnSpaceCreature({ cx, cy, width, height, color, strokes = null, imageDataUrl = null, gifUrl = null, live = null, ownerId = null, ownerName = '' }) {
+    const id = this._genId(gifUrl || live ? 'dancer' : imageDataUrl ? 'scan' : 'pet');
+    cx = Math.max(width / 2, Math.min(WORLD_WIDTH - width / 2, cx));
+    cy = Math.max(height / 2, Math.min(WORLD_HEIGHT - height / 2, cy));
     const body = Bodies.rectangle(cx, cy, width * 0.84, height * 0.84, {
       isStatic: false,
       chamfer: { radius: Math.min(width, height) * 0.34 },
-      restitution: 0.82,
+      restitution: this.bouncy ? 0.82 : 0.45,
       friction: 0.04,
       frictionAir: 0.016,
       density: 0.0016
@@ -286,7 +298,8 @@ class PhysicsWorld {
     const ang = Math.random() * Math.PI * 2;
     const spd = 0.8 + Math.random() * 0.7;
     Body.setVelocity(body, { x: Math.cos(ang) * spd, y: Math.sin(ang) * spd });
-    Body.setAngularVelocity(body, (Math.random() - 0.5) * 0.012);
+    if (gifUrl || live) Body.setInertia(body, Infinity);
+    else Body.setAngularVelocity(body, (Math.random() - 0.5) * 0.012);
 
     const cleanOwner = String(ownerName || '').trim().slice(0, 18);
     const meta = {
@@ -299,11 +312,14 @@ class PhysicsWorld {
       radius: Math.max(width, height) * 0.48,
       strokes,
       imageDataUrl,
+      gifUrl,
+      live,
       ownerName: cleanOwner,
       seed: Math.floor(Math.random() * 10000)
     };
 
     this._registerBody(id, body, meta);
+    this.bodyMeta.get(id).ownerId = ownerId;
     this.creatures.set(id, { nextThrustAt: Date.now() + 3000 + Math.random() * 3000 });
     this.undoStack.push({ id, ownerId });
 
@@ -339,7 +355,7 @@ class PhysicsWorld {
             y: body.velocity.y * 0.5 + Math.sin(ang) * thrust
           });
           const spin = Math.max(-0.016, Math.min(0.016, body.angularVelocity + (Math.random() - 0.5) * 0.008));
-          Body.setAngularVelocity(body, spin);
+          if (!entry.meta.gifUrl && !entry.meta.live) Body.setAngularVelocity(body, spin);
           ai.nextThrustAt = now + 3400 + Math.random() * 3600;
         }
         if (Math.abs(body.angularVelocity) > 0.025) {
@@ -353,9 +369,24 @@ class PhysicsWorld {
     }
   }
 
-  eraseAt(x, y, radius = 26) {
+  removeBody(id) {
+    const entry = this.bodyMeta.get(id);
+    if (!entry) return null;
+    for (const [socketId, grab] of this.activeGrabs) {
+      if (grab.bodyId === id) this.endGrab(socketId);
+    }
+    World.remove(this.world, entry.body);
+    this.bodyMeta.delete(id);
+    this.creatures.delete(id);
+    this.undoStack = this.undoStack.filter(item => item.id !== id);
+    this.callbacks.onRemove?.(entry.meta);
+    return { id, x: entry.body.position.x, y: entry.body.position.y, color: entry.meta.color };
+  }
+
+  eraseAt(x, y, radius = 26, ownerId = null) {
     const removedBodies = [];
     for (const [id, entry] of this.bodyMeta.entries()) {
+      if (ownerId && entry.ownerId !== ownerId) continue;
       const body = entry.body;
       if (
         x < body.bounds.min.x - radius || x > body.bounds.max.x + radius ||
@@ -376,12 +407,7 @@ class PhysicsWorld {
         }
       }
 
-      if (hit) {
-        World.remove(this.world, body);
-        this.bodyMeta.delete(id);
-        this.creatures.delete(id);
-        removedBodies.push({ id, x: body.position.x, y: body.position.y, color: entry.meta.color });
-      }
+      if (hit) removedBodies.push(this.removeBody(id));
     }
     return { removedBodies };
   }
@@ -389,16 +415,8 @@ class PhysicsWorld {
   undo(ownerId = null) {
     for (let i = this.undoStack.length - 1; i >= 0; i--) {
       const item = this.undoStack[i];
-      if (ownerId && item.ownerId !== ownerId) continue;
-      this.undoStack.splice(i, 1);
-      const entry = this.bodyMeta.get(item.id);
-      if (entry) {
-        World.remove(this.world, entry.body);
-        this.bodyMeta.delete(item.id);
-        this.creatures.delete(item.id);
-        return {
-          removedBodies: [{ id: item.id, x: entry.body.position.x, y: entry.body.position.y, color: entry.meta.color }]
-        };
+      if (!ownerId || item.ownerId === ownerId) {
+        return { removedBodies: [this.removeBody(item.id)] };
       }
     }
     return null;
@@ -414,11 +432,10 @@ class PhysicsWorld {
       if (hit) {
         const dx = x - entry.body.position.x;
         const dy = y - entry.body.position.y;
-        const cos = Math.cos(-entry.body.angle);
-        const sin = Math.sin(-entry.body.angle);
+        // Matter applies angle changes relative to the angle at constraint creation.
         const c = Constraint.create({
           bodyA: entry.body,
-          pointA: { x: dx * cos - dy * sin, y: dx * sin + dy * cos },
+          pointA: { x: dx, y: dy },
           pointB: { x, y },
           stiffness: 0.16,
           damping: 0.1,
@@ -448,6 +465,22 @@ class PhysicsWorld {
     if (this.paused) return;
     this._stepCreatures();
     Engine.update(this.engine, this.slowMo ? dtMs * 0.35 : dtMs);
+
+    // A fast pointer jump can pull a body through an entire wall in one solver step.
+    for (const { body, meta } of this.bodyMeta.values()) {
+      if (meta.isStatic) continue;
+      const { x, y } = body.position;
+      if (x < 0 || x > WORLD_WIDTH || y < 0 || y > WORLD_HEIGHT) {
+        const pad = Math.max(meta.width || 0, meta.height || 0, 44) / 2;
+        Body.setPosition(body, {
+          x: Math.max(pad, Math.min(WORLD_WIDTH - pad, x)),
+          y: Math.max(pad, Math.min(WORLD_HEIGHT - pad, y))
+        });
+        Body.setVelocity(body, { x: 0, y: 0 });
+      }
+      if (body.speed > 24) Body.setSpeed(body, 24);
+      if (body.angularSpeed > 0.12) Body.setAngularSpeed(body, 0.12);
+    }
   }
 
   _serializeBody(id, body, meta) {
@@ -465,6 +498,7 @@ class PhysicsWorld {
       bodies.push(this._serializeBody(id, body, meta));
     }
     return {
+      time: this.engine.timing.timestamp,
       worldWidth: WORLD_WIDTH,
       worldHeight: WORLD_HEIGHT,
       settings: {

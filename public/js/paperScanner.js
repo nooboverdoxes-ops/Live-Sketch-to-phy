@@ -41,7 +41,7 @@ class PaperScanner {
    * @param {number} sensitivity - 15..90
    * @param {boolean} paperCutoutEdge - true to add tactile matte paper border
    */
-  process(sensitivity = 52, paperCutoutEdge = true) {
+  process(sensitivity = 52, paperCutoutEdge = true, original = false) {
     if (!this.loaded) return null;
     const w = this.sourceCanvas.width;
     const h = this.sourceCanvas.height;
@@ -49,6 +49,19 @@ class PaperScanner {
     const src = sctx.getImageData(0, 0, w, h);
     const data = src.data;
     const totalPixels = w * h;
+    if (original) {
+      // Keep the full framing only when explicitly requested. Opaque backing
+      // also makes the stage treat the result as one rectangular picture.
+      if (!data.some((v, i) => i % 4 === 3 && v > 25)) return null;
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(this.sourceCanvas, 0, 0);
+      return { dataUrl: canvas.toDataURL('image/png'), width: w, height: h };
+    }
 
     // 1. Estimate paper brightness from border pixels (handles indoor lighting & shadows)
     let borderLumSum = 0;
@@ -152,8 +165,8 @@ class PaperScanner {
     }
     wctx.putImageData(out, 0, 0);
 
-    if (fgCount < 25 || maxX <= minX || maxY <= minY) {
-      minX = 0; minY = 0; maxX = w - 1; maxY = h - 1;
+    if (fgCount === 0) {
+      return null;
     }
 
     // 4. Crop tightly & optionally add a tactile warm matte paper-cutout border!
@@ -166,8 +179,8 @@ class PaperScanner {
 
     const maxOut = 280;
     const outScale = Math.min(1, (maxOut - pad * 2) / Math.max(cropW, cropH));
-    const drawW = Math.max(40, Math.round(cropW * outScale));
-    const drawH = Math.max(40, Math.round(cropH * outScale));
+    const drawW = Math.max(1, Math.round(cropW * outScale));
+    const drawH = Math.max(1, Math.round(cropH * outScale));
     const finalW = drawW + pad * 2;
     const finalH = drawH + pad * 2;
 
@@ -199,6 +212,7 @@ class PaperScanner {
     // Draw original character artwork crisply on top of the paper cutout!
     octx.drawImage(this.workCanvas, cropX, cropY, cropW, cropH, pad, pad, drawW, drawH);
 
+    if (!octx.getImageData(0, 0, finalW, finalH).data.some((v, i) => i % 4 === 3 && v > 25)) return null;
     return {
       dataUrl: outCanvas.toDataURL('image/png'),
       width: finalW,

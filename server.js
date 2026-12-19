@@ -3,14 +3,15 @@ const path = require('path');
 const fs = require('fs');
 const os = require('os');
 const http = require('http');
-const { spawn } = require('child_process');
+const { RenderQueue, renderGif, validPng } = require('./renderQueue');
 const express = require('express');
 const { Server } = require('socket.io');
 const QRCode = require('qrcode');
-const { PhysicsWorld } = require('./physics/world');
+const { PhysicsWorld, WORLD_WIDTH, WORLD_HEIGHT } = require('./physics/world');
 
+const SketchRig = require('./public/js/rig');
 const PORT = process.env.PORT || 3000;
-const GENERATED_DIR = path.join(__dirname, 'public', 'generated');
+
 
 // Auto-detect Python inside Conda/Miniconda/Anaconda on ANY Windows/Mac/Linux machine
 function resolvePythonExe() {
@@ -35,15 +36,6 @@ function resolvePythonExe() {
 }
 
 const PYTHON_EXE = resolvePythonExe();
-
-fs.mkdirSync(GENERATED_DIR, { recursive: true });
-
-const app = express();
-const server = http.createServer(app);
-const io = new Server(server, {
-  cors: { origin: '*' },
-  maxHttpBufferSize: 5e6
-});
 
 // Detect best LAN IPv4 address (skip VPN/cloud virtual adapters)
 function getLanIp() {
@@ -72,300 +64,322 @@ function getLanIp() {
   return best ? best.address : 'localhost';
 }
 
-app.use(express.static(path.join(__dirname, 'public')));
-app.get('/stage', (req, res) => res.sendFile(path.join(__dirname, 'public', 'stage.html')));
-app.get('/draw', (req, res) => res.sendFile(path.join(__dirname, 'public', 'draw.html')));
-
-// Connected players & screens
-const clientInfo = new Map(); // socketId -> { role, name }
-function getClientStats() {
-  let ipads = 0;
-  let stages = 0;
-  const playerNames = [];
-  for (const info of clientInfo.values()) {
-    if (info.role === 'ipad') {
-      ipads++;
-      if (info.name) playerNames.push(info.name);
-    } else if (info.role === 'stage') {
-      stages++;
+function createStudio({ render: customRender, reconnectMs = 90000, previewMs, timeoutMs } = {}) {
+  const render = customRender || ((...args) => renderGif(PYTHON_EXE, ...args));
+  const app = express();
+  const server = http.createServer(app);
+  const io = new Server(server, {
+    maxHttpBufferSize: 5e6,
+    allowRequest(req, done) {
+      const origin = req.headers.origin;
+      done(null, !origin || origin === 'http://' + req.headers.host || origin === 'https://' + req.headers.host);
     }
-  }
-  return { ipads, stages, total: clientInfo.size, playerNames };
-}
+  });
 
-app.get('/api/info', async (req, res) => {
-  const ip = getLanIp();
-  const drawUrl = `http://${ip}:${PORT}/draw`;
-  const stageUrl = `http://${ip}:${PORT}/stage`;
-  try {
-    const qrDataUrl = await QRCode.toDataURL(drawUrl, {
-      width: 280,
-      margin: 2,
-      color: { dark: '#18181B', light: '#FFFFFF' }
-    });
-    res.json({ ip, port: PORT, drawUrl, stageUrl, qrDataUrl, clients: getClientStats() });
-  } catch (_) {
-    res.status(500).json({ error: 'Failed to generate QR code' });
-  }
-});
+  app.use('/generated', (req, res) => res.sendStatus(404));
+  app.use(express.static(path.join(__dirname, 'public')));
+  app.get('/stage', (req, res) => res.sendFile(path.join(__dirname, 'public', 'stage.html')));
+  app.get('/draw', (req, res) => res.sendFile(path.join(__dirname, 'public', 'draw.html')));
 
-// Authoritative Physics + Meta AnimatedDrawings Characters
-let animatedCharacters = [];
-const pendingCharacters = new Map(); // charId -> preview entry waiting for kid to tap "Release to Stage"
-let isAnimatingNow = false;
-let lastCollisionEmit = 0;
-
-function clearGeneratedGifs() {
-  animatedCharacters = [];
-  pendingCharacters.clear();
-  try {
-    for (const f of fs.readdirSync(GENERATED_DIR)) {
-      if (f.endsWith('.gif') || f.endsWith('.png')) {
-        fs.unlinkSync(path.join(GENERATED_DIR, f));
+  // Connected players & screens
+  const clientInfo = new Map(); // socketId -> { role, name }
+  function getClientStats() {
+    let ipads = 0;
+    let stages = 0;
+    const playerNames = [];
+    for (const info of clientInfo.values()) {
+      if (info.role === 'ipad') {
+        ipads++;
+        if (info.name) playerNames.push(info.name);
+      } else if (info.role === 'stage') {
+        stages++;
       }
     }
-  } catch (_) {}
-}
-
-const physics = new PhysicsWorld({
-  onCollision: (evt) => {
-    const now = Date.now();
-    if (now - lastCollisionEmit < 40) return;
-    lastCollisionEmit = now;
-    io.emit('fx:collision', evt);
+    return { ipads, stages, total: clientInfo.size, playerNames };
   }
-});
 
-io.on('connection', (socket) => {
-  clientInfo.set(socket.id, { role: 'other', name: '' });
-  socket.emit('world:state', physics.getFullState());
-  socket.emit('characters:sync', animatedCharacters);
-  io.emit('clients:count', getClientStats());
-
-  socket.on('client:role', (role) => {
-    const prev = clientInfo.get(socket.id) || { role: 'other', name: '' };
-    prev.role = role === 'ipad' || role === 'stage' ? role : 'other';
-    clientInfo.set(socket.id, prev);
-    io.emit('clients:count', getClientStats());
-  });
-
-  socket.on('client:profile', ({ role, name } = {}) => {
-    const prev = clientInfo.get(socket.id) || { role: 'ipad', name: '' };
-    if (role === 'ipad' || role === 'stage') prev.role = role;
-    if (typeof name === 'string') prev.name = name.trim().slice(0, 18);
-    clientInfo.set(socket.id, prev);
-    io.emit('clients:count', getClientStats());
-  });
-
-  // Instant Zero-G float commits (private drawing until released!)
-  socket.on('creature:commit', (payload) => {
-    const info = clientInfo.get(socket.id) || {};
-    const result = physics.addCreature({
-      strokes: payload.strokes,
-      ownerId: socket.id,
-      ownerName: (payload && payload.ownerName) || info.name || ''
-    });
-    if (result) io.emit('body:added', { ...result, isCreature: true });
-  });
-
-  socket.on('creature:scan-commit', (payload) => {
-    const info = clientInfo.get(socket.id) || {};
-    const result = physics.addScannedCreature({
-      imageDataUrl: payload && payload.imageDataUrl,
-      width: payload && payload.width,
-      height: payload && payload.height,
-      ownerId: socket.id,
-      ownerName: (payload && payload.ownerName) || info.name || ''
-    });
-    if (result) io.emit('body:added', { ...result, isCreature: true });
-  });
-
-  // Meta AnimatedDrawings (Docker-free Python bridge)
-  socket.on('character:animate', (payload) => {
-    const imageDataUrl = payload && payload.imageDataUrl;
-    if (!imageDataUrl || typeof imageDataUrl !== 'string') return;
-    if (isAnimatingNow) {
-      socket.emit('character:error', { message: 'ระบบกำลังสร้างท่าเต้นให้อีกคนอยู่ รอสักครู่นะครับ' });
-      return;
-    }
-
-    const match = imageDataUrl.match(/^data:image\/[a-zA-Z+]+;base64,(.+)$/);
-    if (!match) return;
-
-    const info = clientInfo.get(socket.id) || {};
-    const ownerName = ((payload && payload.ownerName) || info.name || '').trim().slice(0, 18);
-    const motion = (payload && payload.motion) || 'jesse_dance';
-    const charId = `ad_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    const inPath = path.join(GENERATED_DIR, `${charId}_in.png`);
-    const outPath = path.join(GENERATED_DIR, `${charId}.gif`);
-
-    const repoDir = path.join(__dirname, 'AnimatedDrawings');
-    if (!fs.existsSync(repoDir)) {
-      socket.emit('character:error', { message: 'เครื่องนี้ยังไม่ได้ติดตั้ง AnimatedDrawings กรุณารัน .\\setup.ps1 ก่อนครับ' });
-      return;
-    }
-
-    fs.writeFileSync(inPath, Buffer.from(match[1], 'base64'));
-    isAnimatingNow = true;
-    socket.emit('character:rendering', { active: true, ownerName });
-
-    const pyArgs = [
-      path.join(__dirname, 'animate_bridge.py'),
-      '--input', inPath,
-      '--output', outPath,
-      '--motion', motion
-    ];
-    if (payload && payload.joints && typeof payload.joints === 'object') {
-      pyArgs.push('--joints', JSON.stringify(payload.joints));
-    }
-
-    const proc = spawn(PYTHON_EXE, pyArgs, { cwd: __dirname });
-    let finished = false;
-
-    proc.on('error', (err) => {
-      if (finished) return;
-      finished = true;
-      isAnimatingNow = false;
-      try { fs.unlinkSync(inPath); } catch (_) {}
-      socket.emit('character:rendering', { active: false, ownerName });
-      console.error('[AnimatedDrawings] Spawn error:', err.message);
-      socket.emit('character:error', { message: 'ไม่พบ Python สำหรับ AnimatedDrawings กรุณารัน .\\setup.ps1 บนเครื่องนี้ก่อนครับ' });
-    });
-
-    let stderrBuf = '';
-    let lastPct = -1;
-    proc.stderr.on('data', (d) => {
-      const chunk = d.toString();
-      stderrBuf += chunk;
-      const pctMatch = chunk.match(/(\d{1,3})%\|/);
-      if (pctMatch) {
-        const pct = Math.min(99, parseInt(pctMatch[1], 10));
-        if (pct !== lastPct) {
-          lastPct = pct;
-          socket.emit('character:progress', { percent: pct });
-        }
-      }
-    });
-
-    proc.on('close', (code) => {
-      if (finished) return;
-      finished = true;
-      isAnimatingNow = false;
-      try { fs.unlinkSync(inPath); } catch (_) {}
-      socket.emit('character:rendering', { active: false, ownerName });
-
-      if (code === 0 && fs.existsSync(outPath)) {
-        const entry = {
-          id: charId,
-          gifUrl: `/generated/${charId}.gif`,
-          ownerName,
-          motion,
-          ownerSocketId: socket.id
-        };
-        pendingCharacters.set(charId, entry);
-        // Send preview to the drawing user first — Stage receives it when they tap "Release"!
-        socket.emit('character:preview', entry);
-      } else {
-        console.error('[AnimatedDrawings] Failed:', stderrBuf.slice(-400));
-        socket.emit('character:error', { message: 'ไม่สามารถสร้างอนิเมชันได้ ลองวางจุดข้อต่อให้ตรงตัวละครนะครับ' });
-      }
-    });
-  });
-
-  // Kid taps "ปล่อยขึ้นจอใหญ่" -> Release previewed character onto the Big Screen Stage!
-  socket.on('character:release', ({ id } = {}) => {
-    const entry = pendingCharacters.get(id);
-    if (!entry) return;
-    pendingCharacters.delete(id);
-
-    const slot = animatedCharacters.length % 6;
-    const staged = {
-      ...entry,
-      leftPct: 16 + (slot % 3) * 32 + Math.round((Math.random() - 0.5) * 8),
-      topPct: 26 + Math.floor(slot / 3) * 38 + Math.round((Math.random() - 0.5) * 6)
-    };
-    animatedCharacters.push(staged);
-    if (animatedCharacters.length > 8) animatedCharacters.shift();
-    io.emit('character:animated', staged);
-  });
-
-  socket.on('character:discard', ({ id } = {}) => {
-    const entry = pendingCharacters.get(id);
-    if (!entry) return;
-    pendingCharacters.delete(id);
+  app.get('/api/info', async (req, res) => {
+    const ip = getLanIp();
+    const port = server.address().port;
+    const drawUrl = `http://${ip}:${port}/draw`;
+    const stageUrl = `http://${ip}:${port}/stage`;
     try {
-      fs.unlinkSync(path.join(GENERATED_DIR, `${id}.gif`));
-    } catch (_) {}
+      const qrDataUrl = await QRCode.toDataURL(drawUrl, {
+        width: 280,
+        margin: 2,
+        color: { dark: '#18181B', light: '#FFFFFF' }
+      });
+      res.json({ ip, port, drawUrl, stageUrl, qrDataUrl, clients: getClientStats() });
+    } catch (_) {
+      res.status(500).json({ error: 'Failed to generate QR code' });
+    }
   });
 
-  // Erase, Grab, Undo, Reset, Settings
-  socket.on('tool:erase', ({ x, y }) => {
-    const result = physics.eraseAt(x, y);
-    if (result.removedBodies.length > 0) io.emit('entities:removed', result);
+  // All state belongs to one server instance, including the transient preview store.
+  const sessions = new Map();
+  const queue = new RenderQueue({
+    render, previewMs, timeoutMs,
+    notify: (owner, state, job = queue.jobs.get(owner)) => {
+      if (!job?.targetId) return io.to(owner).emit('character:state', state);
+      const id = job.targetId;
+      if (state.status !== 'preview') {
+        io.to(owner).emit('gif:progress', { ...state, id, motion: job.payload.motion });
+        return;
+      }
+      // Replace only the artwork. Keep position, ownership, and Undo history.
+      const { gifUrl, source } = queue.release(owner, state.id);
+      const entry = physics.bodyMeta.get(id);
+      if (!entry?.gifSource || entry.ownerId !== owner) {
+        queue.images.delete(gifUrl);
+      } else {
+        queue.images.delete(entry.meta.gifUrl);
+        entry.gifSource = source;
+        Object.assign(entry.meta, { gifUrl, gifMotion: source.motion });
+        io.emit('character:motion', { id, motion: source.motion, gifUrl });
+      }
+      io.to(owner).emit('gif:progress', { status: 'idle', id });
+    },
+    summary: stats => io.to('stages').emit('queue:summary', stats)
   });
-  socket.on('grab:start', ({ x, y }) => physics.startGrab(socket.id, x, y));
-  socket.on('grab:move', ({ x, y }) => physics.moveGrab(socket.id, x, y));
-  socket.on('grab:end', () => physics.endGrab(socket.id));
 
-  socket.on('world:undo', () => {
-    const result = physics.undo(socket.id);
-    if (result) io.emit('entities:removed', result);
+  app.get('/renders/:filename', (req, res) => {
+    const bytes = queue.images.get(req.path);
+    if (!bytes) return res.sendStatus(404);
+    res.set('Cache-Control', 'private, no-store').type('gif').send(bytes);
   });
 
-  socket.on('world:clear', () => {
-    clearGeneratedGifs();
-    io.emit('world:state', physics.reset());
-    io.emit('characters:sync', animatedCharacters);
+  let lastCollisionEmit = 0;
+  const physics = new PhysicsWorld({
+    onRemove: meta => {
+      if (!meta.gifUrl) return;
+      queue.images.delete(meta.gifUrl);
+      for (const job of queue.jobs.values()) {
+        if (job.targetId === meta.id) queue.cancel(job.owner);
+      }
+    },
+    onCollision: evt => {
+      const now = Date.now();
+      if (now - lastCollisionEmit < 40) return;
+      lastCollisionEmit = now;
+      io.emit('fx:collision', evt);
+    }
   });
 
-  socket.on('world:reset', () => {
-    clearGeneratedGifs();
-    io.emit('world:state', physics.reset());
-    io.emit('characters:sync', animatedCharacters);
-  });
+  function announce(result) {
+    io.emit('body:added', { ...result, isCreature: true });
+  }
 
-  socket.on('world:settings', (patch = {}) => {
-    if (typeof patch.paused === 'boolean') physics.setPaused(patch.paused);
-    if (typeof patch.slowMo === 'boolean') physics.setSlowMo(patch.slowMo);
-    if (typeof patch.bouncy === 'boolean') physics.setBouncy(patch.bouncy);
-    if (typeof patch.gravityPreset === 'string') physics.setGravity(patch.gravityPreset);
-    io.emit('world:settings', {
-      paused: physics.paused,
-      slowMo: physics.slowMo,
-      bouncy: physics.bouncy,
-      gravityPreset: physics.gravityPreset
+  function publishDancer(options, gifSource) {
+    const dancers = [...physics.bodyMeta.values()].filter(({ meta }) => meta.gifUrl || meta.live);
+    if (dancers.length >= 8) {
+      const removed = physics.removeBody(dancers[0].meta.id);
+      io.emit('entities:removed', { removedBodies: [removed] });
+    }
+    const result = physics.addDancer(options);
+    if (gifSource) {
+      // Original drawing and joints stay private, outside serialized metadata.
+      const entry = physics.bodyMeta.get(result.body.id);
+      entry.gifSource = gifSource;
+      result.body.gifMotion = entry.meta.gifMotion = gifSource.motion;
+    }
+    announce(result);
+    return result.body.id;
+  }
+
+  function canManage(socket) {
+    return clientInfo.get(socket.id)?.role === 'stage' &&
+      ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(socket.handshake.address);
+  }
+
+  function validPoint(p) {
+    return Number.isFinite(p?.x) && Number.isFinite(p?.y) &&
+      p.x >= 0 && p.x <= WORLD_WIDTH && p.y >= 0 && p.y <= WORLD_HEIGHT;
+  }
+
+  io.on('connection', socket => {
+    const token = socket.handshake.auth?.session;
+    const owner = 'player:' + (typeof token === 'string' && /^[a-f0-9]{32}$/.test(token) ? token : socket.id);
+    const session = sessions.get(owner) || { connections: 0 };
+    clearTimeout(session.expiry);
+    session.connections++;
+    sessions.set(owner, session);
+    socket.join(owner);
+    const info = { role: 'other', name: '' };
+    clientInfo.set(socket.id, info);
+    socket.emit('world:state', physics.getFullState());
+    function sendStatus() {
+      const job = queue.jobs.get(owner);
+      if (job?.targetId) {
+        socket.emit('gif:progress', { ...queue.status(owner), id: job.targetId, motion: job.payload.motion });
+      } else {
+        socket.emit('character:state', { ...queue.status(owner), lastReleased: session.lastReleased, bodyId: session.bodyId });
+      }
+    }
+    sendStatus();
+    io.emit('clients:count', getClientStats());
+
+    function setRole(role) {
+      info.role = role === 'ipad' || role === 'stage' ? role : 'other';
+      if (info.role === 'stage') {
+        socket.join('stages');
+        socket.emit('queue:summary', { active: !!queue.active, waiting: queue.waiting.length });
+      } else socket.leave('stages');
+      socket.emit('world:permissions', { manage: canManage(socket), live: true });
+      io.emit('clients:count', getClientStats());
+    }
+    socket.on('client:role', setRole);
+    socket.on('client:profile', profile => {
+      if (typeof profile?.name === 'string') info.name = profile.name.trim().slice(0, 16);
+      setRole(profile?.role);
+    });
+
+    function commit(payload, ack, scan) {
+      const reply = ok => { if (typeof ack === 'function') ack({ ok }); };
+      if (!payload) return reply(false);
+      const { requestId, imageDataUrl, width, height, strokes } = payload;
+      if (requestId && session.lastCommit === requestId) return reply(true);
+      const identity = { ownerId: owner, ownerName: info.name };
+      const result = scan
+        ? validPng(imageDataUrl) && physics.addScannedCreature({ ...identity, imageDataUrl, width, height })
+        : physics.addCreature({ ...identity, strokes });
+      if (!result) return reply(false);
+      if (typeof requestId === 'string') session.lastCommit = requestId.slice(0, 64);
+      announce(result);
+      reply(true);
+    }
+    socket.on('creature:commit', (payload, ack) => commit(payload, ack, false));
+    socket.on('creature:scan-commit', (payload, ack) => commit(payload, ack, true));
+
+    // Preview is entirely local. Upload only after an explicit release.
+    socket.on('character:live', (payload, ack) => {
+      if (typeof ack !== 'function') return;
+      const { imageDataUrl, motion, joints, requestId } = payload || {};
+      if (typeof requestId !== 'string' || !/^[0-9a-f]{32}$/.test(requestId)) return ack({ ok: false });
+      if (session.liveReceipt?.requestId === requestId) return ack(session.liveReceipt);
+      if (!validPng(imageDataUrl) || !SketchRig.motions.includes(motion) || SketchRig.issue(joints)) {
+        return ack({ ok: false });
+      }
+      const id = publishDancer({ imageDataUrl, live: { motion, joints }, ownerId: owner, ownerName: info.name });
+      session.liveReceipt = { ok: true, id, requestId };
+      ack(session.liveReceipt);
+    });
+
+    socket.on('character:motion', (payload, ack) => {
+      if (typeof ack !== 'function') return;
+      const { id, motion } = payload || {};
+      const entry = physics.bodyMeta.get(id);
+      if (!entry || entry.ownerId !== owner || !SketchRig.motions.includes(motion)) {
+        return ack({ ok: false });
+      }
+      if (entry.gifSource) {
+        if (entry.meta.gifMotion === motion) return ack({ ok: true });
+        if (queue.jobs.has(owner) || queue.jobs.size >= 24) return ack({ ok: false, busy: true });
+        queue.enqueue(owner, { ...entry.gifSource, motion }, id);
+        return ack({ ok: true });
+      }
+      const live = entry.meta.live;
+      if (!live) return ack({ ok: false });
+      if (live.motion !== motion) {
+        live.previous = live.motion;
+        live.motion = motion;
+        live.changedAt = physics.engine.timing.timestamp / 1000;
+        io.emit('character:motion', { id, motion, previous: live.previous, changedAt: live.changedAt });
+      }
+      ack({ ok: true });
+    });
+
+    socket.on('character:animate', payload => {
+      if (!fs.existsSync(path.join(__dirname, 'AnimatedDrawings')) && !customRender) {
+        return socket.emit('character:state', { status: 'error', message: 'กรุณารัน setup.ps1 บนเครื่องที่เปิดจอใหญ่' });
+      }
+      if (queue.jobs.get(owner)?.targetId) {
+        return socket.emit('character:state', { status: 'error', message: 'รอเปลี่ยนท่า GIF บนจอให้เสร็จก่อน' });
+      }
+      queue.enqueue(owner, payload);
+    });
+    socket.on('character:release', data => {
+      if (queue.jobs.get(owner)?.targetId) return sendStatus();
+      const result = queue.release(owner, data?.id);
+      if (!result) return sendStatus();
+      session.bodyId = publishDancer({ gifUrl: result.gifUrl, ownerId: owner, ownerName: info.name }, result.source);
+      session.lastReleased = data.id;
+      io.to(owner).emit('character:state', { status: 'released', id: data.id, bodyId: session.bodyId });
+    });
+    socket.on('character:discard', data => {
+      const current = queue.status(owner);
+      if (current.id && current.id === data?.id) queue.cancel(owner);
+      else socket.emit('character:state', current);
+    });
+
+    socket.on('tool:erase', point => {
+      if (!validPoint(point)) return;
+      const result = physics.eraseAt(point.x, point.y, 15, owner);
+      if (result.removedBodies.length) io.emit('entities:removed', result);
+    });
+    socket.on('grab:start', p => { if (validPoint(p)) physics.startGrab(socket.id, p.x, p.y); });
+    socket.on('grab:move', p => { if (validPoint(p)) physics.moveGrab(socket.id, p.x, p.y); });
+    socket.on('grab:end', () => physics.endGrab(socket.id));
+    socket.on('world:undo', () => {
+      const result = physics.undo(owner);
+      if (result) io.emit('entities:removed', result);
+    });
+
+    // Reset only the published scene. Private previews, drawings and queued work survive.
+    const reset = () => {
+      if (canManage(socket)) io.emit('world:state', physics.reset());
+    };
+    socket.on('world:clear', reset);
+    socket.on('world:reset', reset);
+    socket.on('world:settings', patch => {
+      if (!canManage(socket) || !patch) return;
+      if (typeof patch.paused === 'boolean') physics.setPaused(patch.paused);
+      if (typeof patch.slowMo === 'boolean') physics.setSlowMo(patch.slowMo);
+      if (typeof patch.bouncy === 'boolean') physics.setBouncy(patch.bouncy);
+      if (['zero', 'earth', 'moon'].includes(patch.gravityPreset)) physics.setGravity(patch.gravityPreset);
+      io.emit('world:settings', physics.getFullState().settings);
+    });
+
+    socket.on('disconnect', () => {
+      physics.endGrab(socket.id);
+      clientInfo.delete(socket.id);
+      io.emit('clients:count', getClientStats());
+      if (--session.connections === 0) {
+        session.expiry = setTimeout(() => {
+          queue.cancel(owner);
+          sessions.delete(owner);
+        }, reconnectMs);
+        session.expiry.unref();
+      }
     });
   });
 
-  socket.on('disconnect', () => {
-    physics.endGrab(socket.id);
-    // Clean up any abandoned preview GIFs if user closed tab before releasing
-    for (const [cid, entry] of Array.from(pendingCharacters.entries())) {
-      if (entry.ownerSocketId === socket.id) {
-        pendingCharacters.delete(cid);
-        try { fs.unlinkSync(path.join(GENERATED_DIR, `${cid}.gif`)); } catch (_) {}
-      }
-    }
-    clientInfo.delete(socket.id);
-    io.emit('clients:count', getClientStats());
+  const tick = setInterval(() => {
+    if (!clientInfo.size || physics.paused || !physics.bodyMeta.size) return;
+    physics.step(1000 / 60);
+    io.volatile.emit('world:tick', physics.getTickState(), physics.engine.timing.timestamp);
+  }, 1000 / 60);
+
+  server.on('close', () => {
+    clearInterval(tick);
+    for (const session of sessions.values()) clearTimeout(session.expiry);
+    for (const owner of queue.jobs.keys()) queue.cancel(owner);
   });
-});
+  return { server, io, physics, queue };
+}
 
-// 60Hz Physics Tick Loop
-const TICK_MS = 1000 / 60;
-setInterval(() => {
-  if (clientInfo.size === 0 || physics.paused) return;
-  physics.step(TICK_MS);
-  io.emit('world:tick', physics.getTickState());
-}, TICK_MS);
+module.exports = { createStudio };
 
-server.listen(PORT, '0.0.0.0', () => {
-  const ip = getLanIp();
-  console.log('\n======================================================');
-  console.log('   Space Sketch Studio (Unified Open House Server)');
-  console.log('======================================================');
-  console.log(`   Home  : http://localhost:${PORT}`);
-  console.log(`   Stage : http://localhost:${PORT}/stage`);
-  console.log(`   Draw  : http://${ip}:${PORT}/draw`);
-  console.log('======================================================\n');
-});
+if (require.main === module) {
+  const { server } = createStudio();
+  server.listen(PORT, '0.0.0.0', () => {
+    const ip = getLanIp();
+    const port = server.address().port;
+    console.log('\n======================================================');
+    console.log('   Space Sketch Studio (Unified Open House Server)');
+    console.log('======================================================');
+    console.log(`   Home  : http://localhost:${PORT}`);
+    console.log(`   Stage : http://localhost:${PORT}/stage`);
+    console.log(`   Draw  : http://${ip}:${port}/draw`);
+    console.log('======================================================\n');
+  });
+}

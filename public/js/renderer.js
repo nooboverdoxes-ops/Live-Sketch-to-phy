@@ -4,6 +4,11 @@ class PhysicsRenderer {
   constructor(canvas) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
+    this.dancerLayer = document.getElementById('dancerLayer');
+    this.isDrawingPage = document.body.classList.contains('draw-page');
+    this.dancers = new Map();
+    this.live = null;
+    this.liveTime = 0;
     this.worldWidth = 1600;
     this.worldHeight = 900;
 
@@ -36,6 +41,9 @@ class PhysicsRenderer {
     this.shootingStars = [];
 
     window.addEventListener('resize', () => this.resize());
+    if (window.ResizeObserver && canvas.parentElement) {
+      new ResizeObserver(() => this.resize()).observe(canvas.parentElement);
+    }
     this.resize();
   }
 
@@ -55,6 +63,9 @@ class PhysicsRenderer {
     this.dpr = dpr;
     this.cssWidth = rect.width;
     this.cssHeight = rect.height;
+    if (this.dancerLayer) {
+      this.dancerLayer.style.inset = this.offsetY + 'px ' + this.offsetX + 'px';
+    }
   }
 
   screenToWorld(clientX, clientY) {
@@ -65,20 +76,45 @@ class PhysicsRenderer {
     };
   }
 
+  contains(p) {
+    return p.x >= 0 && p.x <= this.worldWidth && p.y >= 0 && p.y <= this.worldHeight;
+  }
+
+  clampPoint(p) {
+    return { x: Math.max(0, Math.min(this.worldWidth, p.x)), y: Math.max(0, Math.min(this.worldHeight, p.y)) };
+  }
+
   setFullState(state) {
     this.worldWidth = state.worldWidth || 1600;
     this.worldHeight = state.worldHeight || 900;
+    this.live?.clear();
+    this.liveTime = (state.time || 0) / 1000;
+    for (const el of this.dancers.values()) el.remove();
+    this.dancers.clear();
+    this.badges.length = this.portals.length = this.particles.length = 0;
     this.bodies.clear();
     this.creatureSprites.clear();
     for (const b of state.bodies || []) this.bodies.set(b.id, b);
     this.resize();
   }
 
-  applyTick(dynamicList) {
+  applyTick(dynamicList, time) {
+    if (Number.isFinite(time)) this.liveTime = time / 1000;
     for (const [id, x, y, angle] of dynamicList) {
       const b = this.bodies.get(id);
       if (b) { b.x = x; b.y = y; b.angle = angle; }
     }
+  }
+
+  changeMotion({ id, motion, previous, changedAt, gifUrl }) {
+    const body = this.bodies.get(id);
+    if (body?.gifUrl && gifUrl) {
+      body.gifUrl = gifUrl;
+      body.gifMotion = motion;
+      const el = this.dancers.get(id);
+      if (el) el.querySelector('img').src = gifUrl;
+    }
+    if (body?.live) Object.assign(body.live, { motion, previous, changedAt });
   }
 
   addBody(body, badge) {
@@ -111,6 +147,9 @@ class PhysicsRenderer {
       const existing = this.bodies.get(rb.id);
       if (existing) {
         this.spawnBurst(existing.x, existing.y, existing.color || '#94A3B8', 12);
+        if (existing.live) this.live?.remove(rb.id);
+        this.dancers.get(rb.id)?.remove();
+        this.dancers.delete(rb.id);
         this.bodies.delete(rb.id);
         this.creatureSprites.delete(rb.id);
       }
@@ -148,9 +187,17 @@ class PhysicsRenderer {
 
     ctx.save();
     ctx.scale(this.dpr, this.dpr);
-    ctx.fillStyle = '#0B101D';
+    ctx.fillStyle = this.isDrawingPage ? '#222C40' : '#0B101D';
     ctx.fillRect(0, 0, this.cssWidth, this.cssHeight);
 
+    if (this.isDrawingPage && this.offsetY > 60) {
+      ctx.save();
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#D6DFEF';
+      ctx.font = '14px system-ui, sans-serif';
+      ctx.fillText('วาดในกรอบอวกาศด้านล่าง', this.cssWidth / 2, this.offsetY - 20);
+      ctx.restore();
+    }
     ctx.translate(this.offsetX, this.offsetY);
     ctx.scale(this.scale, this.scale);
     ctx.beginPath();
@@ -158,7 +205,13 @@ class PhysicsRenderer {
     ctx.clip();
 
     this._drawSpaceBackground(ctx);
+    if (this.live) this.live.begin();
+    const drafting = this.creatureDrafts.size > 0 || this.liveStrokes.size > 0;
+    if (this.dancerLayer) this.dancerLayer.classList.toggle('drafting', drafting);
+    ctx.save();
+    if (drafting) ctx.globalAlpha = 0.25;
     for (const b of this.bodies.values()) this._drawBody(ctx, b);
+    ctx.restore();
     for (const draft of this.creatureDrafts.values()) this._drawCreatureDraft(ctx, draft);
     for (const stroke of this.liveStrokes.values()) this._drawLiveStroke(ctx, stroke);
     this._drawPortals(ctx);
@@ -318,37 +371,7 @@ class PhysicsRenderer {
       }
     };
 
-    for (const s of b.strokes || []) {
-      const pts = s.points;
-      if (!pts || pts.length === 0) continue;
-      if (s.isEraser) {
-        sctx.save();
-        sctx.globalCompositeOperation = 'destination-out';
-        if (pts.length === 1) {
-          sctx.beginPath();
-          sctx.arc(pts[0].x, pts[0].y, (s.width || 28) / 2, 0, Math.PI * 2);
-          sctx.fill();
-        } else {
-          drawStrokePath(sctx, pts);
-          sctx.lineWidth = s.width || 28;
-          sctx.stroke();
-        }
-        sctx.restore();
-        continue;
-      }
-      const color = s.color || b.color || '#60A5FA';
-      if (pts.length === 1) {
-        sctx.beginPath();
-        sctx.arc(pts[0].x, pts[0].y, 4.5, 0, Math.PI * 2);
-        sctx.fillStyle = color;
-        sctx.fill();
-        continue;
-      }
-      drawStrokePath(sctx, pts);
-      sctx.lineWidth = 8;
-      sctx.strokeStyle = color;
-      sctx.stroke();
-    }
+    this.drawInk(sctx, b.strokes);
 
     // 2. Build warm matte Paper Cutout backing (#F6F3EB die-cut sticker look!)
     const paperFill = document.createElement('canvas');
@@ -362,35 +385,21 @@ class PhysicsRenderer {
     pfCtx.strokeStyle = '#F6F3EB';
     for (const s of b.strokes || []) {
       const pts = s.points;
-      if (!pts || pts.length === 0 || s.isEraser) continue;
+      if (!pts?.length) continue;
+      pfCtx.globalCompositeOperation = s.isEraser ? 'destination-out' : 'source-over';
+      const diameter = s.isEraser ? s.width : s.width + 18;
       if (pts.length === 1) {
         pfCtx.beginPath();
-        pfCtx.arc(pts[0].x, pts[0].y, 14, 0, Math.PI * 2);
+        pfCtx.arc(pts[0].x, pts[0].y, diameter / 2, 0, Math.PI * 2);
         pfCtx.fill();
         continue;
       }
       drawStrokePath(pfCtx, pts);
-      pfCtx.lineWidth = 28;
+      pfCtx.lineWidth = diameter;
       pfCtx.stroke();
-      // Fill closed loops with warm paper interior too!
-      if (pts.length >= 4 && Math.hypot(pts[0].x - pts[pts.length - 1].x, pts[0].y - pts[pts.length - 1].y) < 75) {
+      if (!s.isEraser && pts.length >= 4 && Math.hypot(pts[0].x - pts.at(-1).x, pts[0].y - pts.at(-1).y) < 35) {
         pfCtx.closePath();
         pfCtx.fill();
-      }
-    }
-    // Also punch out eraser strokes from the paper backing cleanly
-    pfCtx.globalCompositeOperation = 'destination-out';
-    for (const s of b.strokes || []) {
-      const pts = s.points;
-      if (!pts || pts.length === 0 || !s.isEraser) continue;
-      if (pts.length === 1) {
-        pfCtx.beginPath();
-        pfCtx.arc(pts[0].x, pts[0].y, (s.width || 28) / 2, 0, Math.PI * 2);
-        pfCtx.fill();
-      } else {
-        drawStrokePath(pfCtx, pts);
-        pfCtx.lineWidth = Math.max(12, (s.width || 28) - 10);
-        pfCtx.stroke();
       }
     }
 
@@ -412,7 +421,78 @@ class PhysicsRenderer {
     return entry;
   }
 
+  // A DOM image plays the GIF. The same Matter body drives it on every screen.
+  _drawDancer(b) {
+    let el = this.dancers.get(b.id);
+    if (!el) {
+      el = document.createElement('div');
+      el.className = 'dancer';
+      const img = document.createElement('img');
+      img.src = b.gifUrl;
+      img.alt = b.ownerName || 'ตัวละครเต้น';
+      el.appendChild(img);
+      if (b.ownerName) {
+        const name = document.createElement('span');
+        name.textContent = b.ownerName;
+        el.appendChild(name);
+      }
+      this.dancerLayer.appendChild(el);
+      this.dancers.set(b.id, el);
+    }
+    el.style.width = b.width * this.scale + 'px';
+    el.style.transform = 'translate(' + b.x * this.scale + 'px,' + b.y * this.scale + 'px) translate(-50%, -50%)';
+  }
+
+  _drawName(ctx, b) {
+    const labelY = b.y + b.height * 0.53 + 14;
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = '600 13px "Inter", "Noto Sans Thai", system-ui, sans-serif';
+    const tw = ctx.measureText(b.ownerName).width;
+    this._roundRect(ctx, b.x - tw / 2 - 8, labelY - 11, tw + 16, 22, 11);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.94)';
+    ctx.fill();
+    ctx.fillStyle = '#18181B';
+    ctx.fillText(b.ownerName, b.x, labelY + 0.5);
+    ctx.restore();
+  }
+
+  _drawLiveDancer(ctx, b) {
+    const sprite = this._getCreatureSprite(b);
+    if (!sprite.loaded) return;
+    if (!this.live) {
+      const layer = document.createElement('canvas');
+      layer.className = 'live-stage';
+      this.dancerLayer.prepend(layer);
+      this.live = new LiveRenderer(layer);
+    }
+    const layer = this.live.canvas;
+    const scale = this.scale * this.dpr;
+    const w = Math.round(this.worldWidth * scale), h = Math.round(this.worldHeight * scale);
+    if (layer.width !== w || layer.height !== h) {
+      layer.width = w;
+      layer.height = h;
+      this.live.begin();
+    }
+    if (!this.live.items.has(b.id)) {
+      try {
+        this.live.add(b.id, sprite.canvas, b.live.joints);
+      } catch (error) {
+        console.warn('Cannot prepare motion mesh', error);
+        sprite.loaded = false;
+        return;
+      }
+    }
+    const elapsed = this.liveTime - b.live.changedAt;
+    const transition = b.live.previous && elapsed < 0.32 ? { previous: b.live.previous, elapsed } : null;
+    this.live.draw(b.id, b.live.motion, this.liveTime + b.seed / 1000, b.x * scale, b.y * scale, b.width * scale * 0.79, transition);
+    if (b.ownerName) this._drawName(ctx, b);
+  }
+
   _drawBody(ctx, b) {
+    if (b.live) return this._drawLiveDancer(ctx, b);
+    if (b.gifUrl) return this._drawDancer(b);
     if (b.kind === 'creature') {
       const sprite = this._getCreatureSprite(b);
       const w = b.width || 90;
@@ -442,20 +522,7 @@ class PhysicsRenderer {
       }
       ctx.restore();
 
-      if (b.ownerName) {
-        const labelY = b.y + h * 0.55 + 14;
-        ctx.save();
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.font = '600 13px "Inter", "Noto Sans Thai", system-ui, sans-serif';
-        const tw = ctx.measureText(b.ownerName).width;
-        this._roundRect(ctx, b.x - tw / 2 - 8, labelY - 11, tw + 16, 22, 11);
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.94)';
-        ctx.fill();
-        ctx.fillStyle = '#18181B';
-        ctx.fillText(b.ownerName, b.x, labelY + 0.5);
-        ctx.restore();
-      }
+      if (b.ownerName) this._drawName(ctx, b);
       return;
     }
 
@@ -504,6 +571,29 @@ class PhysicsRenderer {
     ctx.restore();
   }
 
+  // Shared by the drawing surface, exported PNG and released sprites.
+  drawInk(ctx, strokes) {
+    ctx.save();
+    ctx.lineCap = ctx.lineJoin = 'round';
+    for (const s of strokes) {
+      const pts = s.points;
+      if (!pts?.length) continue;
+      ctx.globalCompositeOperation = s.isEraser ? 'destination-out' : 'source-over';
+      ctx.strokeStyle = ctx.fillStyle = s.color || '#60A5FA';
+      ctx.lineWidth = s.width || (s.isEraser ? 30 : 8.5);
+      ctx.beginPath();
+      if (pts.length === 1) {
+        ctx.arc(pts[0].x, pts[0].y, ctx.lineWidth / 2, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.moveTo(pts[0].x, pts[0].y);
+        for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+
   _drawCreatureDraft(ctx, draft) {
     const strokes = (draft && draft.strokes) || [];
     if (strokes.length === 0) return;
@@ -536,39 +626,7 @@ class PhysicsRenderer {
     dctx.lineCap = 'round';
     dctx.lineJoin = 'round';
 
-    for (const s of strokes) {
-      const pts = s.points;
-      if (!pts || pts.length === 0) continue;
-      if (s.isEraser) {
-        dctx.save();
-        dctx.globalCompositeOperation = 'destination-out';
-        if (pts.length === 1) {
-          dctx.beginPath();
-          dctx.arc(pts[0].x, pts[0].y, (s.width || 28) / 2, 0, Math.PI * 2);
-          dctx.fill();
-        } else {
-          dctx.beginPath();
-          dctx.moveTo(pts[0].x, pts[0].y);
-          for (let i = 1; i < pts.length; i++) dctx.lineTo(pts[i].x, pts[i].y);
-          dctx.lineWidth = s.width || 28;
-          dctx.stroke();
-        }
-        dctx.restore();
-      } else {
-        dctx.beginPath();
-        if (pts.length === 1) {
-          dctx.arc(pts[0].x, pts[0].y, 4.5, 0, Math.PI * 2);
-          dctx.fillStyle = s.color || '#60A5FA';
-          dctx.fill();
-        } else {
-          dctx.moveTo(pts[0].x, pts[0].y);
-          for (let i = 1; i < pts.length; i++) dctx.lineTo(pts[i].x, pts[i].y);
-          dctx.lineWidth = 8.5;
-          dctx.strokeStyle = s.color || '#60A5FA';
-          dctx.stroke();
-        }
-      }
-    }
+    this.drawInk(dctx, strokes);
     dctx.restore();
 
     ctx.save();

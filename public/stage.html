@@ -2,6 +2,7 @@
 <html lang="th">
 <head>
   <meta charset="UTF-8" />
+  <link rel="icon" type="image/svg+xml" href="/icon.svg" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Stage — Live Sketch-to-Physics</title>
   <link rel="stylesheet" href="/css/style.css" />
@@ -17,7 +18,7 @@
 
       <div class="hud-group">
         <span id="ipadBadge" class="meta-pill">ผู้วาด 0 คน</span>
-        <button id="btnReset" class="hud-btn" title="ล้างฉาก">
+        <button id="btnReset" hidden class="hud-btn" title="ล้างฉาก">
           <svg class="ico" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
           <span>ล้างฉาก</span>
         </button>
@@ -39,7 +40,7 @@
     <!-- Main 16:9 Physics Canvas + Live Meta AnimatedDrawings Layer -->
     <div class="canvas-wrap">
       <canvas id="physicsCanvas"></canvas>
-      <div id="dancerLayer" style="position:absolute; inset:0; pointer-events:none; overflow:hidden; z-index:12;"></div>
+      <div id="dancerLayer"></div>
     </div>
 
     <!-- Collapsible QR Code Card -->
@@ -52,6 +53,10 @@
 
   <script src="/socket.io/socket.io.js"></script>
   <script src="/js/sound.js"></script>
+  <script src="/js/rig.js"></script>
+  <script src="/js/motion.js"></script>
+  <script src="/js/autoMotion.js"></script>
+  <script src="/js/liveRenderer.js"></script>
   <script src="/js/renderer.js"></script>
   <script src="/js/stage.js"></script>
 </body>

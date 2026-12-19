@@ -2,6 +2,7 @@
 <html lang="th">
 <head>
   <meta charset="UTF-8" />
+  <link rel="icon" type="image/svg+xml" href="/icon.svg" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
@@ -22,10 +23,6 @@
       </div>
 
       <div class="hud-group">
-        <button id="btnClear" class="hud-btn danger" title="ล้างฉากทั้งหมด">
-          <svg class="ico" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
-          <span>ล้างฉาก</span>
-        </button>
         <button id="btnSound" class="hud-btn" title="เปิด/ปิดเสียง">
           <svg class="ico" viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
         </button>
@@ -36,13 +33,20 @@
     <div class="draw-canvas-wrap">
       <div id="levelHint" class="hud-hint" style="top:10px;">วาดตัวละครแล้วกด "สร้างอนิเมชัน"</div>
       <canvas id="physicsCanvas"></canvas>
+      <div id="dancerLayer"></div>
     </div>
 
     <!-- Docked Bottom Area -->
     <div class="draw-bottom-area">
+      <div id="stageControls" class="stage-controls" hidden>
+        <label for="stageMotion">เปลี่ยนท่าบนจอ</label>
+        <div id="myDancers" role="group" aria-label="เลือกตัวละครของฉัน"></div>
+        <select id="stageMotion" class="hud-select" aria-label="เปลี่ยนท่าบนจอ"></select>
+      </div>
+      <div id="gifProgress" role="status" hidden></div>
       <!-- Creature Action Bar -->
       <div id="creatureBar" class="creature-bar show">
-        <select id="motionSelect" class="hud-select" style="font-size:14px; padding:6px 10px;" title="เลือกท่าทาง">
+        <select id="motionSelect" class="hud-select" style="font-size:14px; padding:6px 10px;" title="ท่าเริ่มต้นของรูปใหม่" aria-label="ท่าเริ่มต้นของรูปใหม่">
           <option value="jesse_dance">ท่าเต้น</option>
           <option value="wave_hello">โบกมือ</option>
           <option value="jumping">กระโดด</option>
@@ -54,7 +58,7 @@
           <svg class="ico" viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3"/></svg>
           <span>สร้างอนิเมชัน</span>
         </button>
-        <button id="btnBringToLife" class="hud-btn" style="border-color:var(--border);" disabled>ปล่อยลอย</button>
+        <button id="btnBringToLife" class="hud-btn" style="border-color:var(--border);" disabled>ลอยแบบนิ่ง</button>
         <button id="btnClearDraft" class="hud-btn danger" style="padding:7px 10px;" title="ล้างภาพร่าง">ล้างร่าง</button>
       </div>
 
@@ -77,7 +81,7 @@
               <svg class="ico" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11"/></svg>
               <span>ย้อนกลับ</span>
             </button>
-            <button class="tool-btn compact-tool" data-tool="eraser" title="ยางลบ (ลากผ่านเส้นที่วาดหรือวัตถุเพื่อลบ)">
+            <button class="tool-btn compact-tool" data-tool="eraser" title="ลบเส้นร่าง หรือลบผลงานของตัวเองเมื่อไม่มีภาพร่าง">
               <svg class="ico" viewBox="0 0 24 24"><path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21"/><path d="M22 21H7"/><path d="m5 11 9 9"/></svg>
               <span class="t-label">ยางลบ</span>
             </button>
@@ -103,17 +107,47 @@
       </div>
     </div>
 
-    <!-- Interactive 7-Dot Skeleton Rigger Modal (Drag dots onto neck/hands/feet for 100% accurate animation!) -->
-    <div id="rigModal" class="victory-overlay">
-      <div class="victory-card" style="width:430px; padding:20px 22px;">
-        <h2>วางจุดข้อต่อให้ตรงตัวละคร</h2>
-        <p style="margin-bottom:10px;">ลากจุด คอ · อก · มือ · เอว · เท้า ให้ตรงข้อต่อ แล้วกดสร้างอนิเมชัน</p>
-        <div style="background:#0E1525; border-radius:14px; padding:8px; margin-bottom:14px; display:flex; align-items:center; justify-content:center; border:1px solid var(--border);">
-          <canvas id="rigCanvas" width="340" height="340" style="width:min(340px, 78vw); height:min(340px, 78vw); touch-action:none; cursor:grab; border-radius:8px;"></canvas>
+    <div id="rigModal" class="victory-overlay" role="dialog" aria-modal="true" aria-labelledby="rigTitle">
+      <div class="victory-card rig-studio">
+        <header class="rig-heading">
+          <h2 id="rigTitle">ลองขยับตัวละคร</h2>
+          <button id="btnCancelRig" class="hud-btn" type="button">กลับไปแก้รูป</button>
+        </header>
+        <div class="rig-switch rig-formats" role="group" aria-label="รูปแบบแอนิเมชัน">
+          <button id="formatLive" aria-pressed="true">สด · ขึ้นจอทันที</button>
+          <button id="formatGif" aria-pressed="false">GIF · รอสร้าง</button>
         </div>
-        <div class="victory-actions">
-          <button id="btnCancelRig" class="hud-btn" style="border-color:var(--border);">กลับไปแก้รูป</button>
-          <button id="btnConfirmRig" class="hud-btn success">สร้างอนิเมชัน</button>
+        <div class="rig-panes">
+          <section class="rig-editor">
+            <div class="rig-tools">
+              <strong class="gif-caption">จัด 7 จุดให้ตรงกับตัวละคร</strong>
+              <div class="rig-switch">
+                <button id="rigSimple" aria-pressed="true">7 จุด</button>
+                <button id="rigDetail" aria-pressed="false">16 จุด</button>
+              </div>
+              <button id="rigReset" class="hud-btn">จัดจุดใหม่</button>
+            </div>
+            <div class="rig-frame">
+              <canvas id="rigCanvas" width="340" height="340" aria-label="ลากจุดให้ตรงข้อต่อ"></canvas>
+            </div>
+          </section>
+          <section class="rig-preview">
+            <div class="rig-tools">
+              <span class="rig-live">ตัวอย่างสด</span>
+              <button id="rigPause" class="hud-btn" aria-pressed="false">หยุดชั่วคราว</button>
+            </div>
+            <div class="rig-frame">
+              <canvas id="motionCanvas" width="640" height="640" aria-label="ตัวอย่างการเคลื่อนไหว"></canvas>
+            </div>
+          </section>
+        </div>
+        <button id="rigSwitchPane" type="button" class="hud-btn">ปรับข้อต่อ</button>
+        <p id="rigMessage" role="status"></p>
+        <div id="rigMotions" class="rig-motions" role="group" aria-label="เลือกท่าทาง"></div>
+        <div class="rig-actions">
+          <span id="rigHint">เปลี่ยนท่าบนจอได้ทันที</span>
+          <button id="btnConfirmRig" class="hud-btn success" hidden>สร้างตัวอย่าง GIF</button>
+          <button id="btnReleaseLive" class="hud-btn success">ปล่อยขึ้นจอ</button>
         </div>
       </div>
     </div>
@@ -125,22 +159,23 @@
         <div id="animateLoadingView">
           <div class="studio-spinner"></div>
           <h2>กำลังสร้างอนิเมชัน...</h2>
-          <p id="animateStatusText">กำลังใส่กระดูกและเรนเดอร์ตัวละครของคุณ (ประมาณ 8-12 วินาที)</p>
+          <p id="animateStatusText">กำลังส่งภาพเข้าคิว</p>
           <div class="progress-track">
             <div id="animateProgressFill" class="progress-fill"></div>
           </div>
           <div id="animatePercentText" style="margin-top:8px; font-size:12.5px; font-weight:600; color:var(--ink-muted);">0%</div>
+          <button id="btnCancelRender" class="hud-btn" style="margin-top:16px;">ยกเลิกและกลับไปแก้รูป</button>
         </div>
 
         <!-- State 2: Preview Ready -> Kid taps "ปล่อยขึ้นจอใหญ่" -->
         <div id="animatePreviewView" style="display:none;">
-          <h2>ตัวละครของคุณพร้อมแล้ว</h2>
-          <p>กดปุ่มด้านล่างเพื่อปล่อยขึ้นไปเต้นบนจอใหญ่</p>
+          <h2>ตัวอย่าง GIF</h2>
+          <p>เปลี่ยนท่าบนจอได้ ระบบจะสร้าง GIF ใหม่ทุกครั้ง</p>
           <div style="background:#0E1525; border-radius:14px; padding:12px; margin-bottom:16px; display:flex; align-items:center; justify-content:center; min-height:210px; border:1px solid var(--border);">
             <img id="previewDancerImg" alt="Dancing Character Preview" style="max-width:210px; max-height:210px; object-fit:contain;" />
           </div>
           <div class="victory-actions">
-            <button id="btnDiscardDancer" class="hud-btn" style="border-color:var(--border);">วาดใหม่</button>
+            <button id="btnDiscardDancer" class="hud-btn" style="border-color:var(--border);">กลับไปเลือกท่า</button>
             <button id="btnReleaseToStage" class="hud-btn success">ปล่อยขึ้นจอใหญ่</button>
           </div>
         </div>
@@ -163,9 +198,12 @@
           <input id="scanPaperEdge" type="checkbox" checked style="width:16px; height:16px; accent-color:#18181B;" />
           <span>คงขอบกระดาษตัดแปะ (Paper Cutout)</span>
         </label>
+        <label style="display:block;margin-bottom:14px;font-size:13px">
+          <input id="scanOriginal" type="checkbox" /> ใช้ภาพเต็มพร้อมพื้นหลัง
+        </label>
         <div class="victory-actions">
           <button id="btnCancelScan" class="hud-btn" style="border-color:var(--border);">ยกเลิก</button>
-          <button id="btnConfirmScan" class="hud-btn" style="border-color:var(--border);">ปล่อยลอย</button>
+          <button id="btnConfirmScan" class="hud-btn" style="border-color:var(--border);">ลอยแบบนิ่ง</button>
           <button id="btnAnimateScan" class="hud-btn success">สร้างอนิเมชัน</button>
         </div>
       </div>
@@ -187,6 +225,10 @@
 
   <script src="/socket.io/socket.io.js"></script>
   <script src="/js/sound.js"></script>
+  <script src="/js/rig.js"></script>
+  <script src="/js/motion.js"></script>
+  <script src="/js/autoMotion.js"></script>
+  <script src="/js/liveRenderer.js"></script>
   <script src="/js/renderer.js"></script>
   <script src="/js/paperScanner.js"></script>
   <script src="/js/draw.js"></script>

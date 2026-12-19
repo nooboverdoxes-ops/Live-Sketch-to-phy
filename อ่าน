@@ -18,7 +18,7 @@ powershell -ExecutionPolicy Bypass -File .\setup.ps1
 
 ขั้นที่ 3: เปิดใช้งาน!
 powershell
-npm run dev
+npm start
 
 แล้วเปิดเบราว์เซอร์ (Chrome / Edge):
 
