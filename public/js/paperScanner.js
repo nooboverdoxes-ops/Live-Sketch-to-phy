@@ -1,223 +1,255 @@
-// Smart Paper-to-Space Scanner (Outer Flood-Fill + Optional Hand-Cut Paper Border)
-// Keeps white areas INSIDE the drawing (eyes, teeth, shirt, paper fill) 100% intact!
-// Only removes the outer paper background connected to the edges, and optionally adds
-// a tactile hand-cut matte paper sticker border so it retains its real paper craft feel.
+// Estimate the local paper colour from the bright pixels in each tile.
+// Interpolation keeps soft shadows from looking like pencil outlines.
+function measurePaper({ width: w, height: h, data }) {
+  const nx = Math.ceil(w / 40), ny = Math.ceil(h / 40);
+  const tiles = new Float32Array(nx * ny * 3);
+  const perimeter = [];
+  const histogram = new Uint16Array(256);
+  for (let row = 0; row < ny; row++) {
+    for (let col = 0; col < nx; col++) {
+      const x0 = Math.floor(col * w / nx), x1 = Math.floor((col + 1) * w / nx);
+      const y0 = Math.floor(row * h / ny), y1 = Math.floor((row + 1) * h / ny);
+      const t = (row * nx + col) * 3;
+      for (let c = 0; c < 3; c++) {
+        histogram.fill(0);
+        for (let y = y0; y < y1; y++) {
+          for (let x = x0; x < x1; x++) {
+            const i = (y * w + x) * 4;
+            histogram[data[i + 3] < 30 ? 255 : data[i + c]]++;
+          }
+        }
+        let count = 0, value = 255;
+        const limit = (x1 - x0) * (y1 - y0) * 0.12;
+        while (value > 0 && (count += histogram[value]) < limit) value--;
+        tiles[t + c] = value;
+      }
+      // A tile entirely covered by ink is not a white balance reference.
+      const rgb = tiles.subarray(t, t + 3);
+      if (Math.min(...rgb) < 120 || Math.max(...rgb) - Math.min(...rgb) > 48) rgb.fill(255);
+      if (!row || !col || row === ny - 1 || col === nx - 1) perimeter.push(Math.min(...rgb));
+    }
+  }
+  // A broad grey fill can occupy an entire tile. Use the dim end of the
+  // perimeter measurements to distinguish it from gradual lighting changes.
+  perimeter.sort((a, b) => a - b);
+  const dimPaper = perimeter[Math.floor(perimeter.length * 0.1)];
+  for (let i = 0; i < tiles.length; i += 3) {
+    if (Math.max(tiles[i], tiles[i + 1], tiles[i + 2]) < dimPaper - 30) {
+      tiles.fill(dimPaper, i, i + 3);
+    }
+  }
+  const score = new Uint8ClampedArray(w * h);
+  const corrected = new Uint8ClampedArray(data);
+  for (let y = 0; y < h; y++) {
+    const v = Math.max(0, (y + 0.5) * ny / h - 0.5), row = Math.floor(v);
+    const fy = v - row, dy = row + 1 < ny ? nx * 3 : 0;
+    for (let x = 0; x < w; x++) {
+      const p = y * w + x, i = p * 4;
+      if (data[i + 3] < 30) continue;
+      const u = Math.max(0, (x + 0.5) * nx / w - 0.5), col = Math.floor(u);
+      const fx = u - col, dx = col + 1 < nx ? 3 : 0;
+      for (let c = 0; c < 3; c++) {
+        const t = (row * nx + col) * 3 + c;
+        const a = tiles[t] * (1 - fx) + tiles[t + dx] * fx;
+        const b = tiles[t + dy] * (1 - fx) + tiles[t + dy + dx] * fx;
+        corrected[i + c] = data[i + c] * 255 / (a * (1 - fy) + b * fy);
+      }
+      const r = corrected[i], g = corrected[i + 1], b = corrected[i + 2];
+      const colour = Math.max(r, g, b) - Math.min(r, g, b);
+      score[p] = Math.max(255 - (r + 2 * g + b) / 4, colour * 1.6);
+    }
+  }
+  return { score, corrected };
+}
+
+// Two chamfer passes give the approximate distance to the nearest set pixel.
+// A solid dilation covers every intermediate pixel, including around thin lines.
+function distances(mask, w) {
+  const n = mask.length, d = new Uint16Array(n);
+  for (let i = 0; i < n; i++) {
+    if (mask[i]) continue;
+    const x = i % w;
+    let v = x ? d[i - 1] + 3 : 30000;
+    if (i >= w) {
+      v = Math.min(v, d[i - w] + 3);
+      if (x) v = Math.min(v, d[i - w - 1] + 4);
+      if (x < w - 1) v = Math.min(v, d[i - w + 1] + 4);
+    }
+    d[i] = v;
+  }
+  for (let i = n - 1; i >= 0; i--) {
+    if (!d[i]) continue;
+    const x = i % w;
+    let v = d[i];
+    if (x < w - 1) v = Math.min(v, d[i + 1] + 3);
+    if (i + w < n) {
+      v = Math.min(v, d[i + w] + 3);
+      if (x) v = Math.min(v, d[i + w - 1] + 4);
+      if (x < w - 1) v = Math.min(v, d[i + w + 1] + 4);
+    }
+    d[i] = v;
+  }
+  return d;
+}
+
+function silhouette(score, w, h, threshold, seal) {
+  const n = w * h, queue = new Int32Array(n);
+  const ink = new Uint8Array(n);
+  for (let i = 0; i < n; i++) ink[i] = score[i] >= threshold ? 1 : 0;
+  // Close short breaks only for the exterior flood. Then restore the outside
+  // contour so that fine lines are not permanently thickened.
+  const radius = seal ? 3 * Math.max(1, Math.round(Math.max(w, h) * 0.006)) : 0;
+  const barrier = distances(ink, w);
+  const bg = new Uint8Array(n);
+  let count = 0;
+  function visit(i) {
+    if (!bg[i] && barrier[i] > radius) {
+      bg[i] = 1;
+      queue[count++] = i;
+    }
+  }
+  for (let x = 0; x < w; x++) { visit(x); visit(n - w + x); }
+  for (let i = 0; i < n; i += w) { visit(i); visit(i + w - 1); }
+  for (let k = 0; k < count; k++) {
+    const i = queue[k];
+    if (i % w) visit(i - 1);
+    if (i % w < w - 1) visit(i + 1);
+    if (i >= w) visit(i - w);
+    if (i + w < n) visit(i + w);
+  }
+  const outside = distances(bg, w);
+  for (let i = 0; i < n; i++) ink[i] = outside[i] > radius ? 1 : 0;
+  if (seal) removeSpecks(ink, w, queue);
+  return ink;
+}
+
+// Ignore isolated dust and small shadows touching the frame. Use the total
+// ink area as scale so a small drawing alone is never treated as a speck.
+function removeSpecks(mask, w, queue) {
+  let area = 0;
+  for (const v of mask) area += v;
+  const h = mask.length / w;
+  for (let start = 0; start < mask.length; start++) {
+    if (mask[start] !== 1) continue;
+    let count = 1, edge = false;
+    queue[0] = start;
+    mask[start] = 2;
+    for (let k = 0; k < count; k++) {
+      const p = queue[k], x = p % w, y = Math.floor(p / w);
+      if (!x || !y || x === w - 1 || y === h - 1) edge = true;
+      for (let row = Math.max(0, y - 1); row <= Math.min(h - 1, y + 1); row++) {
+        for (let col = Math.max(0, x - 1); col <= Math.min(w - 1, x + 1); col++) {
+          const i = row * w + col;
+          if (mask[i] !== 1) continue;
+          mask[i] = 2;
+          queue[count++] = i;
+        }
+      }
+    }
+    if (count < area * (edge ? 0.025 : 0.0006)) {
+      for (let k = 0; k < count; k++) mask[queue[k]] = 0;
+    }
+  }
+}
 
 class PaperScanner {
   constructor() {
     this.sourceCanvas = document.createElement('canvas');
-    this.workCanvas = document.createElement('canvas');
     this.loaded = false;
   }
 
-  loadFile(file) {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onerror = () => reject(new Error('Failed to read image file'));
-      reader.onload = () => {
-        const img = new Image();
-        img.onerror = () => reject(new Error('Invalid image'));
-        img.onload = () => {
-          const maxDim = 520;
-          const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
-          const w = Math.max(1, Math.round(img.width * scale));
-          const h = Math.max(1, Math.round(img.height * scale));
-          this.sourceCanvas.width = w;
-          this.sourceCanvas.height = h;
-          const sctx = this.sourceCanvas.getContext('2d', { willReadFrequently: true });
-          sctx.drawImage(img, 0, 0, w, h);
-          this.loaded = true;
-          resolve({ width: w, height: h });
-        };
-        img.src = reader.result;
-      };
-      reader.readAsDataURL(file);
-    });
+  async loadFile(file) {
+    const url = URL.createObjectURL(file);
+    this.loaded = false;
+    try {
+      const img = new Image();
+      img.src = url;
+      await img.decode();
+      const scale = Math.min(1, 520 / Math.max(img.width, img.height));
+      const w = this.sourceCanvas.width = Math.max(1, Math.round(img.width * scale));
+      const h = this.sourceCanvas.height = Math.max(1, Math.round(img.height * scale));
+      const ctx = this.sourceCanvas.getContext('2d', { willReadFrequently: true });
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(img, 0, 0, w, h);
+      this.source = ctx.getImageData(0, 0, w, h);
+      this.paper = measurePaper(this.source);
+      this.loaded = true;
+      return { width: w, height: h };
+    } finally {
+      URL.revokeObjectURL(url);
+    }
   }
 
-  /**
-   * Remove ONLY the outer background via BFS flood-fill from image borders,
-   * preserving white areas inside the drawing, and optionally adding a warm paper-cutout edge.
-   * @param {number} sensitivity - 15..90
-   * @param {boolean} paperCutoutEdge - true to add tactile matte paper border
-   */
-  process(sensitivity = 52, paperCutoutEdge = true, original = false) {
+  process(sensitivity = 52, paperCutoutEdge = true, original = false, seal = true) {
     if (!this.loaded) return null;
-    const w = this.sourceCanvas.width;
-    const h = this.sourceCanvas.height;
-    const sctx = this.sourceCanvas.getContext('2d', { willReadFrequently: true });
-    const src = sctx.getImageData(0, 0, w, h);
-    const data = src.data;
-    const totalPixels = w * h;
+    const { width: w, height: h, data } = this.source;
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
     if (original) {
-      // Keep the full framing only when explicitly requested. Opaque backing
-      // also makes the stage treat the result as one rectangular picture.
       if (!data.some((v, i) => i % 4 === 3 && v > 25)) return null;
-      const canvas = document.createElement('canvas');
       canvas.width = w;
       canvas.height = h;
-      const ctx = canvas.getContext('2d');
       ctx.fillStyle = '#fff';
       ctx.fillRect(0, 0, w, h);
       ctx.drawImage(this.sourceCanvas, 0, 0);
       return { dataUrl: canvas.toDataURL('image/png'), width: w, height: h };
     }
 
-    // 1. Estimate paper brightness from border pixels (handles indoor lighting & shadows)
-    let borderLumSum = 0;
-    let borderCount = 0;
-    for (let x = 0; x < w; x++) {
-      for (const y of [0, h - 1]) {
-        const idx = (y * w + x) * 4;
-        borderLumSum += 0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2];
-        borderCount++;
-      }
+    const { score, corrected } = this.paper;
+    const threshold = 8 + (sensitivity - 15) * 0.95;
+    const mask = silhouette(score, w, h, threshold, seal);
+    let left = w, top = h, right = -1, bottom = -1;
+    for (let i = 0; i < mask.length; i++) {
+      if (!mask[i]) continue;
+      const x = i % w, y = Math.floor(i / w);
+      left = Math.min(left, x); right = Math.max(right, x);
+      top = Math.min(top, y); bottom = Math.max(bottom, y);
     }
-    const paperLum = Math.max(120, Math.min(255, borderLumSum / Math.max(1, borderCount)));
-    const lumCutoff = paperLum - (16 + (sensitivity / 100) * 95);
-    const satCutoff = 38 + (sensitivity / 100) * 18;
+    if (right < left) return null;
 
-    const isPaperBg = (idx) => {
-      const a = data[idx + 3];
-      if (a < 30) return true;
-      const r = data[idx], g = data[idx + 1], b = data[idx + 2];
-      const sat = Math.max(r, g, b) - Math.min(r, g, b);
-      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-      return sat < satCutoff && lum > lumCutoff;
-    };
-
-    // 2. BFS Flood-Fill from all 4 outer borders -> marks ONLY exterior background!
-    // White pixels INSIDE the character (eyes, teeth, paper fill) stay 100% solid!
-    const bgMask = new Uint8Array(totalPixels);
-    const queue = new Int32Array(totalPixels);
-    let head = 0;
-    let tail = 0;
-
-    const trySeed = (x, y) => {
-      const p = y * w + x;
-      if (bgMask[p]) return;
-      if (isPaperBg(p * 4)) {
-        bgMask[p] = 1;
-        queue[tail++] = p;
-      }
-    };
-
-    for (let x = 0; x < w; x++) {
-      trySeed(x, 0);
-      trySeed(x, h - 1);
-    }
-    for (let y = 0; y < h; y++) {
-      trySeed(0, y);
-      trySeed(w - 1, y);
-    }
-
-    while (head < tail) {
-      const p = queue[head++];
-      const x = p % w;
-      const y = (p - x) / w;
-
-      if (x > 0) {
-        const n = p - 1;
-        if (!bgMask[n] && isPaperBg(n * 4)) { bgMask[n] = 1; queue[tail++] = n; }
-      }
-      if (x + 1 < w) {
-        const n = p + 1;
-        if (!bgMask[n] && isPaperBg(n * 4)) { bgMask[n] = 1; queue[tail++] = n; }
-      }
-      if (y > 0) {
-        const n = p - w;
-        if (!bgMask[n] && isPaperBg(n * 4)) { bgMask[n] = 1; queue[tail++] = n; }
-      }
-      if (y + 1 < h) {
-        const n = p + w;
-        if (!bgMask[n] && isPaperBg(n * 4)) { bgMask[n] = 1; queue[tail++] = n; }
-      }
-    }
-
-    // 3. Build foreground image & compute tight bounding box
-    this.workCanvas.width = w;
-    this.workCanvas.height = h;
-    const wctx = this.workCanvas.getContext('2d', { willReadFrequently: true });
-    const out = wctx.createImageData(w, h);
-    const dst = out.data;
-
-    let minX = w, minY = h, maxX = 0, maxY = 0;
-    let fgCount = 0;
-
-    for (let y = 0; y < h; y++) {
-      for (let x = 0; x < w; x++) {
-        const p = y * w + x;
-        const idx = p * 4;
-        if (bgMask[p]) {
-          dst[idx + 3] = 0;
-        } else {
-          dst[idx] = data[idx];
-          dst[idx + 1] = data[idx + 1];
-          dst[idx + 2] = data[idx + 2];
-          dst[idx + 3] = 255;
-          fgCount++;
-          if (x < minX) minX = x;
-          if (y < minY) minY = y;
-          if (x > maxX) maxX = x;
-          if (y > maxY) maxY = y;
+    const cropW = right - left + 1, cropH = bottom - top + 1;
+    const size = Math.max(cropW, cropH);
+    const border = paperCutoutEdge ? Math.max(2, Math.round(size * 0.015)) : 0;
+    const pad = border + 8;
+    const width = canvas.width = cropW + pad * 2;
+    const height = canvas.height = cropH + pad * 2;
+    const cutout = ctx.createImageData(width, height);
+    const dst = cutout.data;
+    const shape = new Uint8Array(width * height);
+    for (let y = top; y <= bottom; y++) {
+      for (let x = left; x <= right; x++) {
+        const i = y * w + x;
+        if (!mask[i]) continue;
+        const p = (y - top + pad) * width + x - left + pad;
+        shape[p] = 1;
+        // Fade faint paper texture gradually without changing the pen colour at the edge.
+        const strength = Math.min(1, Math.max(0, score[i] * 2 / threshold - 1));
+        for (let c = 0; c < 3; c++) {
+          const channel = i * 4 + c;
+          const colour = corrected[channel] * 0.35 + data[channel] * 0.65;
+          dst[p * 4 + c] = 255 + strength * (colour - 255);
         }
+        dst[p * 4 + 3] = 255;
       }
     }
-    wctx.putImageData(out, 0, 0);
-
-    if (fgCount === 0) {
-      return null;
-    }
-
-    // 4. Crop tightly & optionally add a tactile warm matte paper-cutout border!
-    const borderPx = paperCutoutEdge ? 10 : 0;
-    const pad = 12 + borderPx;
-    const cropX = Math.max(0, minX - 4);
-    const cropY = Math.max(0, minY - 4);
-    const cropW = Math.min(w - cropX, (maxX - minX) + 8);
-    const cropH = Math.min(h - cropY, (maxY - minY) + 8);
-
-    const maxOut = 280;
-    const outScale = Math.min(1, (maxOut - pad * 2) / Math.max(cropW, cropH));
-    const drawW = Math.max(1, Math.round(cropW * outScale));
-    const drawH = Math.max(1, Math.round(cropH * outScale));
-    const finalW = drawW + pad * 2;
-    const finalH = drawH + pad * 2;
-
-    const outCanvas = document.createElement('canvas');
-    outCanvas.width = finalW;
-    outCanvas.height = finalH;
-    const octx = outCanvas.getContext('2d');
-
-    if (paperCutoutEdge) {
-      // Create a warm matte paper silhouette stamp around the character (die-cut sticker look!)
-      const stamp = document.createElement('canvas');
-      stamp.width = finalW;
-      stamp.height = finalH;
-      const stCtx = stamp.getContext('2d');
-      stCtx.drawImage(this.workCanvas, cropX, cropY, cropW, cropH, pad, pad, drawW, drawH);
-      stCtx.globalCompositeOperation = 'source-in';
-      stCtx.fillStyle = '#F6F3EB'; // Warm tactile drawing paper color
-      stCtx.fillRect(0, 0, finalW, finalH);
-
-      // Draw paper border radially around character
-      const steps = 16;
-      for (let i = 0; i < steps; i++) {
-        const ang = (i / steps) * Math.PI * 2;
-        octx.drawImage(stamp, Math.cos(ang) * borderPx, Math.sin(ang) * borderPx);
+    if (border) {
+      const distance = distances(shape, width);
+      for (let p = 0; p < shape.length; p++) {
+        if (shape[p] || distance[p] > border * 3 + 1) continue;
+        const i = p * 4;
+        dst[i] = 246; dst[i + 1] = 243; dst[i + 2] = 235;
+        dst[i + 3] = 255 * (border + 0.5 - distance[p] / 3);
       }
-      octx.drawImage(stamp, 0, 0);
     }
-
-    // Draw original character artwork crisply on top of the paper cutout!
-    octx.drawImage(this.workCanvas, cropX, cropY, cropW, cropH, pad, pad, drawW, drawH);
-
-    if (!octx.getImageData(0, 0, finalW, finalH).data.some((v, i) => i % 4 === 3 && v > 25)) return null;
-    return {
-      dataUrl: outCanvas.toDataURL('image/png'),
-      width: finalW,
-      height: finalH
-    };
+    ctx.putImageData(cutout, 0, 0);
+    const output = document.createElement('canvas');
+    const scale = Math.min(1, 400 / Math.max(width, height));
+    output.width = Math.round(width * scale);
+    output.height = Math.round(height * scale);
+    const out = output.getContext('2d');
+    out.imageSmoothingQuality = 'high';
+    out.drawImage(canvas, 0, 0, output.width, output.height);
+    return { dataUrl: output.toDataURL('image/png'), width: output.width, height: output.height };
   }
 }
 

@@ -36,6 +36,7 @@
   const scanPreviewImg = document.getElementById('scanPreviewImg');
   const scanThreshold = document.getElementById('scanThreshold');
   const scanOriginal = document.getElementById('scanOriginal');
+  const scanSeal = document.getElementById('scanSeal');
   const scanPaperEdge = document.getElementById('scanPaperEdge');
   const btnCancelScan = document.getElementById('btnCancelScan');
   const btnConfirmScan = document.getElementById('btnConfirmScan');
@@ -888,7 +889,7 @@
     if (!scan && !renderDraftToPng(creatureDraftStrokes)) return alert('ภาพร่างว่างเปล่า กรุณาวาดก่อนส่ง');
     sound.unlock();
     sending = true;
-    if (scan) scanOriginal.disabled = scanThreshold.disabled = scanPaperEdge.disabled = true;
+    if (scan) scanOriginal.disabled = scanThreshold.disabled = scanSeal.disabled = scanPaperEdge.disabled = true;
     const payload = scan ? {
       requestId: lastScanResult.requestId, imageDataUrl: lastScanResult.dataUrl,
       width: lastScanResult.width, height: lastScanResult.height
@@ -906,7 +907,7 @@
       sending = false;
       if (scan) {
         scanOriginal.disabled = false;
-        scanThreshold.disabled = scanPaperEdge.disabled = scanOriginal.checked;
+        scanThreshold.disabled = scanSeal.disabled = scanPaperEdge.disabled = scanOriginal.checked;
       }
     }
   }
@@ -920,8 +921,8 @@
   let lastScanResult = null;
   function updateScanPreview() {
     if (!paperScanner.loaded) return;
-    scanThreshold.disabled = scanPaperEdge.disabled = scanOriginal.checked;
-    const res = paperScanner.process(Number(scanThreshold.value) || 52, scanPaperEdge.checked, scanOriginal.checked);
+    scanThreshold.disabled = scanSeal.disabled = scanPaperEdge.disabled = scanOriginal.checked;
+    const res = paperScanner.process(Number(scanThreshold.value) || 52, scanPaperEdge.checked, scanOriginal.checked, scanSeal.checked);
     lastScanResult = res && { ...res, requestId: randomId() };
     btnConfirmScan.disabled = btnAnimateScan.disabled = !res;
     if (res) scanPreviewImg.src = res.dataUrl;
@@ -943,6 +944,7 @@
     try {
       await paperScanner.loadFile(file);
       scanOriginal.checked = false;
+      scanSeal.checked = true;
       scanThreshold.value = '52';
       updateScanPreview();
       scanModal.classList.add('show');
@@ -952,6 +954,7 @@
   });
   scanOriginal.addEventListener('change', updateScanPreview);
   scanThreshold.addEventListener('input', updateScanPreview);
+  scanSeal.addEventListener('change', updateScanPreview);
   scanPaperEdge.addEventListener('change', updateScanPreview);
   btnCancelScan.addEventListener('click', () => {
     if (sending) return;

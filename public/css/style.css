@@ -806,7 +806,22 @@ svg.ico {
 }
 
 .victory-card { max-height: 96dvh; overflow-y: auto; touch-action: pan-y; }
-#scanPreviewImg { color: white; }
+.scan-frame {
+  display: grid;
+  place-items: center;
+  background: #0e1525;
+  border-radius: 14px;
+  height: min(40dvh, 330px);
+  margin: 14px 0 10px;
+}
+#scanPreviewImg { color: white; width: 100%; height: min(40dvh, 330px); object-fit: contain; }
+.scan-settings { margin-bottom: 14px; }
+.scan-settings label { display: flex; align-items: center; gap: 9px; min-height: 36px; font-size: 14px; }
+.scan-settings input { accent-color: #047857; margin: 0; }
+.scan-settings input[type=checkbox] { width: 17px; height: 17px; }
+.scan-settings .scan-range { font-size: 13px; color: var(--ink-muted); }
+#scanThreshold { flex: 1; min-width: 0; touch-action: pan-y; }
+.scan-settings label:has(input:disabled) { opacity: 0.5; }
 .victory-actions, .creature-bar { flex-wrap: wrap; }
 @media (max-width: 480px) {
   .creature-bar { gap: 4px; }

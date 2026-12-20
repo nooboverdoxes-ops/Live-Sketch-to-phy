@@ -68,6 +68,13 @@ def extract_character_and_mask(img_bgra):
         hsv = cv2.cvtColor(texture_bgr, cv2.COLOR_BGR2HSV)
         raw_mask = (((gray < 232) | (hsv[:, :, 1] > 35))).astype(np.uint8) * 255
 
+    # find_contours splits a silhouette touching the frame into open arcs.
+    # Reserve room for dilation, closing, component bridging and the final crop.
+    guard = 40
+    raw_mask = cv2.copyMakeBorder(raw_mask, guard, guard, guard, guard, cv2.BORDER_CONSTANT, value=0)
+    texture_bgr = cv2.copyMakeBorder(texture_bgr, guard, guard, guard, guard,
+                                     cv2.BORDER_CONSTANT, value=(255, 255, 255))
+
     # Dilate slightly so thin pen strokes form a sturdy connected silhouette
     kernel_close = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
     thick = cv2.dilate(raw_mask, kernel_close, iterations=1)
@@ -108,10 +115,10 @@ def extract_character_and_mask(img_bgra):
         raise ValueError("Drawing is empty or too small to animate.")
 
     pad = 16
-    x1 = max(0, int(xs.min()) - pad)
-    y1 = max(0, int(ys.min()) - pad)
-    x2 = min(w, int(xs.max()) + pad)
-    y2 = min(h, int(ys.max()) + pad)
+    x1 = int(xs.min()) - pad
+    y1 = int(ys.min()) - pad
+    x2 = int(xs.max()) + 1 + pad
+    y2 = int(ys.max()) + 1 + pad
 
     crop_tex = texture_bgr[y1:y2, x1:x2]
     crop_mask = clean_mask[y1:y2, x1:x2]
@@ -120,11 +127,13 @@ def extract_character_and_mask(img_bgra):
     ch, cw = crop_mask.shape[:2]
     scale = min(1.0, 440.0 / max(ch, cw))
     if scale < 1.0:
-        nw, nh = max(64, int(cw * scale)), max(64, int(ch * scale))
+        nw, nh = round(cw * scale), round(ch * scale)
         crop_tex = cv2.resize(crop_tex, (nw, nh), interpolation=cv2.INTER_AREA)
         crop_mask = cv2.resize(crop_mask, (nw, nh), interpolation=cv2.INTER_NEAREST)
 
-    crop_info = {"orig_w": w, "orig_h": h, "x1": x1, "y1": y1, "scale": scale}
+    # Map input-space joints through the same padding, crop and resize as the pixels.
+    crop_info = {"orig_w": w, "orig_h": h, "x1": x1 - guard, "y1": y1 - guard,
+                 "scale_x": crop_mask.shape[1] / cw, "scale_y": crop_mask.shape[0] / ch}
     return crop_tex, crop_mask, crop_info
 
 
@@ -252,8 +261,8 @@ def build_skeleton_from_user_joints(mask, crop_info, user_joints):
             return fallback
         ox = float(pt[0]) * crop_info["orig_w"]
         oy = float(pt[1]) * crop_info["orig_h"]
-        cx = int(round((ox - crop_info["x1"]) * crop_info["scale"]))
-        cy = int(round((oy - crop_info["y1"]) * crop_info["scale"]))
+        cx = int(round((ox - crop_info["x1"]) * crop_info["scale_x"]))
+        cy = int(round((oy - crop_info["y1"]) * crop_info["scale_y"]))
         return [max(2, min(w - 3, cx)), max(2, min(h - 3, cy))]
 
     def lerp(a, b, t):

@@ -186,21 +186,19 @@
     <div id="scanModal" class="victory-overlay">
       <div class="victory-card" style="width:400px;">
         <h2>สแกนภาพวาดจากกระดาษ</h2>
-        <p>ปรับแถบด้านล่างหากยังมีพื้นหลังกระดาษติดอยู่</p>
-        <div style="background:#0E1525; border-radius:14px; padding:16px; margin-bottom:14px; display:flex; align-items:center; justify-content:center; min-height:190px; border:1px solid var(--border);">
-          <img id="scanPreviewImg" alt="Cutout preview" style="max-width:100%; max-height:180px; object-fit:contain;" />
+        <div class="scan-frame">
+          <img id="scanPreviewImg" alt="ตัวอย่างหลังตัดพื้นหลัง" />
         </div>
-        <div style="display:flex; align-items:center; gap:10px; margin-bottom:10px; font-size:13px; color:var(--ink-muted);">
-          <span>ตัดพื้นหลัง</span>
-          <input id="scanThreshold" type="range" min="15" max="90" value="52" style="flex:1; accent-color:#18181B;" />
+        <div class="scan-settings">
+          <label class="scan-range">
+            เก็บเส้นจาง
+            <input id="scanThreshold" aria-label="ระดับการตัดพื้นหลัง" type="range" min="15" max="90" value="52" />
+            ลบเงาเพิ่ม
+          </label>
+          <label><input id="scanSeal" type="checkbox" checked /> ปิดช่องว่างเล็ก ๆ และลบจุดรบกวน</label>
+          <label><input id="scanPaperEdge" type="checkbox" checked /> เพิ่มขอบสติกเกอร์</label>
+          <label><input id="scanOriginal" type="checkbox" /> ใช้ภาพเต็มพร้อมพื้นหลัง</label>
         </div>
-        <label style="display:flex; align-items:center; justify-content:center; gap:8px; margin-bottom:16px; font-size:13.5px; color:var(--ink); cursor:pointer;">
-          <input id="scanPaperEdge" type="checkbox" checked style="width:16px; height:16px; accent-color:#18181B;" />
-          <span>คงขอบกระดาษตัดแปะ (Paper Cutout)</span>
-        </label>
-        <label style="display:block;margin-bottom:14px;font-size:13px">
-          <input id="scanOriginal" type="checkbox" /> ใช้ภาพเต็มพร้อมพื้นหลัง
-        </label>
         <div class="victory-actions">
           <button id="btnCancelScan" class="hud-btn" style="border-color:var(--border);">ยกเลิก</button>
           <button id="btnConfirmScan" class="hud-btn" style="border-color:var(--border);">ลอยแบบนิ่ง</button>

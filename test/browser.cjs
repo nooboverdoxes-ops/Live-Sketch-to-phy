@@ -216,3 +216,54 @@ for (const backend of ['webgl', 'canvas']) {
     assert.deepEqual(errors, []);
   });
 }
+
+test('paper photo with uneven lighting, tiny outline breaks and dust produces a solid cutout', async t => {
+  const browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || 'msedge', headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.addScriptTag({ path: require.resolve('../public/js/paperScanner.js') });
+  const samples = await page.evaluate(async () => {
+    const photo = document.createElement('canvas');
+    photo.width = 260;
+    photo.height = 360;
+    const ctx = photo.getContext('2d');
+    const light = ctx.createLinearGradient(0, 0, 260, 0);
+    light.addColorStop(0, '#a0a2a4');
+    light.addColorStop(1, '#eeeeef');
+    ctx.fillStyle = light;
+    ctx.fillRect(0, 0, 260, 360);
+    ctx.fillStyle = '#a53663';
+    ctx.fillRect(65, 45, 130, 3);
+    ctx.fillRect(65, 45, 3, 270);
+    ctx.fillRect(192, 45, 3, 270);
+    ctx.fillRect(65, 312, 64, 3);
+    ctx.fillRect(132, 312, 63, 3);
+    ctx.fillRect(12, 32, 2, 2);
+    ctx.fillRect(0, 350, 10, 10);
+    const scanner = new PaperScanner();
+    await scanner.loadFile(await new Promise(resolve => photo.toBlob(resolve)));
+    async function inspect(edge, original, seal) {
+      const { dataUrl, width, height } = scanner.process(52, edge, original, seal);
+      const img = new Image();
+      img.src = dataUrl;
+      await img.decode();
+      ctx.clearRect(0, 0, 260, 360);
+      ctx.drawImage(img, 0, 0);
+      const pixel = (x, y) => Array.from(ctx.getImageData(x, y, 1, 1).data);
+      return { width, height, center: pixel(width / 2, height / 2), corner: pixel(0, 0),
+        strip: Array.from({ length: 9 }, (_, i) => pixel(8 + i, height / 2)[3]) };
+    }
+    return [await inspect(true, false, true), await inspect(false, false, true),
+      await inspect(false, false, false), await inspect(false, true, false)];
+  });
+  const [sticker, plain, unsealed, original] = samples;
+  assert.deepEqual(plain.center, [255, 255, 255, 255]);
+  assert.equal(plain.corner[3], 0);
+  assert.equal(plain.width, 130 + 16);
+  assert.equal(plain.height, 270 + 16);
+  assert.ok(sticker.width > plain.width);
+  assert.ok(sticker.strip.every(alpha => alpha >= 125));
+  assert.equal(unsealed.center[3], 0);
+  assert.equal(original.width, 260);
+  assert.equal(original.corner[3], 255);
+});
