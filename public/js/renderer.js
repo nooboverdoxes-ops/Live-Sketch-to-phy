@@ -106,7 +106,7 @@ class PhysicsRenderer {
     }
   }
 
-  changeMotion({ id, motion, previous, changedAt, gifUrl }) {
+  changeMotion({ id, motion, previous, changedAt, gifUrl, shuffle }) {
     const body = this.bodies.get(id);
     if (body?.gifUrl && gifUrl) {
       body.gifUrl = gifUrl;
@@ -114,7 +114,7 @@ class PhysicsRenderer {
       const el = this.dancers.get(id);
       if (el) el.querySelector('img').src = gifUrl;
     }
-    if (body?.live) Object.assign(body.live, { motion, previous, changedAt });
+    if (body?.live) Object.assign(body.live, { motion, previous, changedAt, shuffle });
   }
 
   addBody(body, badge) {
@@ -195,7 +195,7 @@ class PhysicsRenderer {
       ctx.textAlign = 'center';
       ctx.fillStyle = '#D6DFEF';
       ctx.font = '14px system-ui, sans-serif';
-      ctx.fillText('วาดในกรอบอวกาศด้านล่าง', this.cssWidth / 2, this.offsetY - 20);
+      ctx.fillText(this.drawingHint || 'วาดในกรอบอวกาศด้านล่าง', this.cssWidth / 2, this.offsetY - 20, this.cssWidth - 16);
       ctx.restore();
     }
     ctx.translate(this.offsetX, this.offsetY);
@@ -477,7 +477,7 @@ class PhysicsRenderer {
     }
     if (!this.live.items.has(b.id)) {
       try {
-        this.live.add(b.id, sprite.canvas, b.live.joints);
+        this.live.add(b.id, sprite.canvas, b.live.joints, b.live.kind);
       } catch (error) {
         console.warn('Cannot prepare motion mesh', error);
         sprite.loaded = false;

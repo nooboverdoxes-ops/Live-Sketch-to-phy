@@ -1,6 +1,8 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
+const PlayMotion = require('./public/js/playMotion');
+const playGif = require('./playGif');
 const { spawn } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 
@@ -13,7 +15,8 @@ function validPng(url) {
     [16, 20].every(offset => header.readUInt32BE(offset) > 0 && header.readUInt32BE(offset) <= 520);
 }
 
-function validJob({ imageDataUrl, motion, joints }) {
+function validJob({ imageDataUrl, motion, joints, kind = 'human' }) {
+  if (!PlayMotion.valid(kind)) return false;
   return validPng(imageDataUrl) && MOTIONS.includes(motion) && (!joints ||
     (Object.keys(joints).length === JOINTS.length && JOINTS.every(key =>
       Array.isArray(joints[key]) && joints[key].length === 2 &&
@@ -22,6 +25,7 @@ function validJob({ imageDataUrl, motion, joints }) {
 
 // Only the worker touches disk. Keep published GIFs in memory for the lifetime of their body.
 async function renderGif(python, job, onProgress, signal) {
+  if (job.kind && job.kind !== 'human') return playGif(job, onProgress, signal);
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'sketch-render-'));
   const input = path.join(dir, 'input.png');
   const output = path.join(dir, 'output.gif');
@@ -84,8 +88,8 @@ class RenderQueue {
     if (this.jobs.has(owner)) return this.notify(owner, this.status(owner));
     if (!payload || !validJob(payload)) return this.notify(owner, { status: 'error', message: 'ข้อมูลรูปหรือข้อต่อไม่ถูกต้อง กรุณาตรวจรูปอีกครั้ง' });
     if (this.jobs.size >= 24) return this.notify(owner, { status: 'error', message: 'คิวเต็ม กรุณาลองใหม่อีกครั้ง ภาพของคุณยังอยู่' });
-    const { imageDataUrl, motion, joints } = payload;
-    const job = { owner, id: randomUUID(), payload: { imageDataUrl, motion, joints }, targetId, percent: 0 };
+    const { imageDataUrl, motion, joints, kind = 'human' } = payload;
+    const job = { owner, id: randomUUID(), payload: { imageDataUrl, motion, joints, kind }, targetId, percent: 0 };
     this.jobs.set(owner, job);
     this.waiting.push(job);
     this.pump();

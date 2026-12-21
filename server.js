@@ -9,6 +9,7 @@ const { Server } = require('socket.io');
 const QRCode = require('qrcode');
 const { PhysicsWorld, WORLD_WIDTH, WORLD_HEIGHT } = require('./physics/world');
 
+const PlayMotion = require('./public/js/playMotion');
 const SketchRig = require('./public/js/rig');
 const PORT = process.env.PORT || 3000;
 
@@ -64,7 +65,7 @@ function getLanIp() {
   return best ? best.address : 'localhost';
 }
 
-function createStudio({ render: customRender, reconnectMs = 90000, previewMs, timeoutMs } = {}) {
+function createStudio({ render: customRender, reconnectMs = 90000, shuffleMs = 8000, previewMs, timeoutMs } = {}) {
   const render = customRender || ((...args) => renderGif(PYTHON_EXE, ...args));
   const app = express();
   const server = http.createServer(app);
@@ -181,9 +182,25 @@ function createStudio({ render: customRender, reconnectMs = 90000, previewMs, ti
       const entry = physics.bodyMeta.get(result.body.id);
       entry.gifSource = gifSource;
       result.body.gifMotion = entry.meta.gifMotion = gifSource.motion;
+      result.body.gifKind = entry.meta.gifKind = gifSource.kind;
     }
     announce(result);
     return result.body.id;
+  }
+
+  function setLiveMotion(entry, choice) {
+    const { id, live } = entry.meta;
+    const shuffle = choice === 'shuffle';
+    if (!shuffle && !live.shuffle && live.motion === choice) return;
+    let motion = choice;
+    if (shuffle) {
+      const alternatives = SketchRig.motions.filter(m => m !== live.motion);
+      motion = alternatives[Math.floor(Math.random() * alternatives.length)];
+    }
+    const changedAt = physics.engine.timing.timestamp / 1000;
+    const change = { motion, previous: live.motion, changedAt, shuffle };
+    Object.assign(live, change);
+    io.emit('character:motion', { id, ...change });
   }
 
   function canManage(socket) {
@@ -253,13 +270,13 @@ function createStudio({ render: customRender, reconnectMs = 90000, previewMs, ti
     // Preview is entirely local. Upload only after an explicit release.
     socket.on('character:live', (payload, ack) => {
       if (typeof ack !== 'function') return;
-      const { imageDataUrl, motion, joints, requestId } = payload || {};
+      const { imageDataUrl, motion, joints, requestId, kind = 'human' } = payload || {};
       if (typeof requestId !== 'string' || !/^[0-9a-f]{32}$/.test(requestId)) return ack({ ok: false });
       if (session.liveReceipt?.requestId === requestId) return ack(session.liveReceipt);
-      if (!validPng(imageDataUrl) || !SketchRig.motions.includes(motion) || SketchRig.issue(joints)) {
+      if (!PlayMotion.valid(kind) || !validPng(imageDataUrl) || !SketchRig.motions.includes(motion) || SketchRig.issue(joints)) {
         return ack({ ok: false });
       }
-      const id = publishDancer({ imageDataUrl, live: { motion, joints }, ownerId: owner, ownerName: info.name });
+      const id = publishDancer({ imageDataUrl, live: { motion, joints, kind }, ownerId: owner, ownerName: info.name });
       session.liveReceipt = { ok: true, id, requestId };
       ack(session.liveReceipt);
     });
@@ -268,7 +285,8 @@ function createStudio({ render: customRender, reconnectMs = 90000, previewMs, ti
       if (typeof ack !== 'function') return;
       const { id, motion } = payload || {};
       const entry = physics.bodyMeta.get(id);
-      if (!entry || entry.ownerId !== owner || !SketchRig.motions.includes(motion)) {
+      if (!entry || entry.ownerId !== owner ||
+          !(SketchRig.motions.includes(motion) || (entry.meta.live && motion === 'shuffle'))) {
         return ack({ ok: false });
       }
       if (entry.gifSource) {
@@ -277,19 +295,13 @@ function createStudio({ render: customRender, reconnectMs = 90000, previewMs, ti
         queue.enqueue(owner, { ...entry.gifSource, motion }, id);
         return ack({ ok: true });
       }
-      const live = entry.meta.live;
-      if (!live) return ack({ ok: false });
-      if (live.motion !== motion) {
-        live.previous = live.motion;
-        live.motion = motion;
-        live.changedAt = physics.engine.timing.timestamp / 1000;
-        io.emit('character:motion', { id, motion, previous: live.previous, changedAt: live.changedAt });
-      }
+      if (!entry.meta.live) return ack({ ok: false });
+      setLiveMotion(entry, motion);
       ack({ ok: true });
     });
 
     socket.on('character:animate', payload => {
-      if (!fs.existsSync(path.join(__dirname, 'AnimatedDrawings')) && !customRender) {
+      if ((!payload?.kind || payload.kind === 'human') && !fs.existsSync(path.join(__dirname, 'AnimatedDrawings')) && !customRender) {
         return socket.emit('character:state', { status: 'error', message: 'กรุณารัน setup.ps1 บนเครื่องที่เปิดจอใหญ่' });
       }
       if (queue.jobs.get(owner)?.targetId) {
@@ -318,7 +330,13 @@ function createStudio({ render: customRender, reconnectMs = 90000, previewMs, ti
     });
     socket.on('grab:start', p => { if (validPoint(p)) physics.startGrab(socket.id, p.x, p.y); });
     socket.on('grab:move', p => { if (validPoint(p)) physics.moveGrab(socket.id, p.x, p.y); });
-    socket.on('grab:end', () => physics.endGrab(socket.id));
+    socket.on('grab:end', data => {
+      const id = physics.endGrab(socket.id);
+      if (data?.tap === true) physics.bounce(id);
+    });
+    socket.on('character:tap', p => {
+      if (validPoint(p)) physics.bounce(physics.hitAt(p.x, p.y));
+    });
     socket.on('world:undo', () => {
       const result = physics.undo(owner);
       if (result) io.emit('entities:removed', result);
@@ -356,6 +374,11 @@ function createStudio({ render: customRender, reconnectMs = 90000, previewMs, ti
   const tick = setInterval(() => {
     if (!clientInfo.size || physics.paused || !physics.bodyMeta.size) return;
     physics.step(1000 / 60);
+    const now = physics.engine.timing.timestamp;
+    for (const entry of physics.bodyMeta.values()) {
+      const live = entry.meta.live;
+      if (live?.shuffle && now - live.changedAt * 1000 >= shuffleMs) setLiveMotion(entry, 'shuffle');
+    }
     io.volatile.emit('world:tick', physics.getTickState(), physics.engine.timing.timestamp);
   }, 1000 / 60);
 

@@ -422,31 +422,45 @@ class PhysicsWorld {
     return null;
   }
 
+  hitAt(x, y) {
+    for (const [id, { meta, body }] of this.bodyMeta) {
+      if (meta.isStatic) continue;
+      const hit = meta.kind === 'circle'
+        ? dist({ x, y }, body.position) <= meta.radius + 14
+        : Query.point([body], { x, y }).length > 0;
+      if (hit) return id;
+    }
+  }
+
+  bounce(id) {
+    const actor = this.creatures.get(id);
+    const now = Date.now();
+    if (!actor || this.paused || now < actor.nextTapAt) return;
+    const { body, meta } = this.bodyMeta.get(id);
+    actor.nextTapAt = now + 450;
+    actor.nextThrustAt = Math.max(actor.nextThrustAt, now + 800);
+    // Near the ceiling, push back into the play area.
+    const direction = body.position.y < meta.height / 2 + 55 ? 1 : -1;
+    Body.setVelocity(body, { x: body.velocity.x * 0.6, y: direction * 5.5 });
+    this.callbacks.onCollision?.({ ...body.position, intensity: 0.9 });
+  }
+
   startGrab(socketId, x, y) {
     this.endGrab(socketId);
-    for (const [id, entry] of this.bodyMeta.entries()) {
-      if (entry.meta.isStatic) continue;
-      const hit = entry.meta.kind === 'circle'
-        ? dist({ x, y }, entry.body.position) <= entry.meta.radius + 14
-        : Query.point([entry.body], { x, y }).length > 0;
-      if (hit) {
-        const dx = x - entry.body.position.x;
-        const dy = y - entry.body.position.y;
-        // Matter applies angle changes relative to the angle at constraint creation.
-        const c = Constraint.create({
-          bodyA: entry.body,
-          pointA: { x: dx, y: dy },
-          pointB: { x, y },
-          stiffness: 0.16,
-          damping: 0.1,
-          length: 0
-        });
-        World.add(this.world, c);
-        this.activeGrabs.set(socketId, { constraint: c, bodyId: id });
-        return true;
-      }
-    }
-    return false;
+    const id = this.hitAt(x, y);
+    if (!id) return false;
+    const { body } = this.bodyMeta.get(id);
+    const constraint = Constraint.create({
+      bodyA: body,
+      pointA: { x: x - body.position.x, y: y - body.position.y },
+      pointB: { x, y },
+      stiffness: 0.16,
+      damping: 0.1,
+      length: 0
+    });
+    World.add(this.world, constraint);
+    this.activeGrabs.set(socketId, { constraint, bodyId: id });
+    return true;
   }
 
   moveGrab(socketId, x, y) {
@@ -459,6 +473,7 @@ class PhysicsWorld {
     if (!grab) return;
     World.remove(this.world, grab.constraint);
     this.activeGrabs.delete(socketId);
+    return grab.bodyId;
   }
 
   step(dtMs = 1000 / 60) {

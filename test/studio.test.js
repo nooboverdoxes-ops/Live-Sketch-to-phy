@@ -328,3 +328,63 @@ test('GIF pose swap preserves the body and private source, checks ownership and 
   assert.equal(queue.images.size, 0);
   assert.equal(queue.jobs.size, 0);
 });
+
+test('shuffle is owner-only, skips repeats and stops on manual selection', async t => {
+  const { connect, physics } = await fixture(t, { shuffleMs: 200 });
+  const { s } = await connect('e');
+  const { s: stage } = await connect('f', 'stage');
+  const { joints } = require('../public/js/rig').analyze(require('./figure.cjs')());
+  const { id } = await s.timeout(1000).emitWithAck('character:live', {
+    ...payload, joints, requestId: '2'.repeat(32)
+  });
+  const choose = (client, motion) => client.timeout(1000).emitWithAck('character:motion', { id, motion });
+  assert.equal((await choose(stage, 'shuffle')).ok, false);
+  const first = event(stage, 'character:motion');
+  assert.ok((await choose(s, 'shuffle')).ok);
+  const a = await first;
+  assert.equal(a.shuffle, true);
+  assert.notEqual(a.motion, payload.motion);
+  const b = await event(stage, 'character:motion');
+  assert.notEqual(b.motion, a.motion);
+  assert.equal(b.previous, a.motion);
+  assert.ok((await choose(s, b.motion)).ok);
+  await delay(300);
+  const { live } = physics.getFullState().bodies[0];
+  assert.equal(live.shuffle, false);
+  assert.equal(live.motion, b.motion);
+});
+
+test('stage tap bounces a creature and a normal drag release does not', async t => {
+  const { connect, physics } = await fixture(t);
+  const { s } = await connect('e', 'stage');
+  const { body } = physics.addCreature({ strokes });
+  const point = { x: body.x, y: body.y };
+  s.emit('grab:start', point);
+  s.emit('grab:end');
+  await event(s, 'world:tick');
+  assert.equal(physics.creatures.get(body.id).nextTapAt, undefined);
+  const response = event(s, 'fx:collision', e => e.intensity === .9);
+  s.emit('character:tap', point);
+  await response;
+  assert.ok(physics.bodyMeta.get(body.id).body.velocity.y < -4);
+  assert.equal(physics.activeGrabs.size, 0);
+});
+
+test('legacy water GIF can still render and change pose through the server', async t => {
+  const { connect, url } = await fixture(t, { render: undefined });
+  const { s } = await connect('a');
+  const image = require('./figure.cjs')();
+  s.emit('character:animate', {
+    imageDataUrl: 'data:image/png;base64,' + PNG.sync.write(image).toString('base64'),
+    motion: 'jumping', kind: 'water'
+  });
+  const preview = await state(s, 'preview');
+  const gif = Buffer.from(await (await fetch(url + preview.gifUrl)).arrayBuffer());
+  assert.equal(gif.toString('ascii', 0, 3), 'GIF');
+  assert.equal(gif.readUInt16LE(6), 288);
+  s.emit('character:release', { id: preview.id });
+  const { bodyId: id } = await state(s, 'released');
+  const change = event(s, 'character:motion');
+  assert.ok((await s.timeout(1000).emitWithAck('character:motion', { id, motion: 'wave_hello' })).ok);
+  assert.notEqual((await change).gifUrl, preview.gifUrl);
+});

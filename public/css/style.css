@@ -834,41 +834,10 @@ svg.ico {
   .victory-actions button { padding: 8px; }
 }
 
-.studio-spinner {
-  width: 36px;
-  height: 36px;
-  border: 3px solid var(--border);
-  border-top-color: var(--ink);
-  border-radius: 50%;
-  margin: 0 auto 14px;
-  animation: studioSpin 0.8s linear infinite;
-}
-
-@keyframes studioSpin {
-  to { transform: rotate(360deg); }
-}
-
-.progress-track {
-  width: 100%;
-  height: 8px;
-  background: var(--surface-muted);
-  border-radius: 999px;
-  overflow: hidden;
-  border: 1px solid var(--border);
-}
-
-.progress-fill {
-  height: 100%;
-  width: 6%;
-  background: var(--ink);
-  border-radius: 999px;
-  transition: width 0.2s ease;
-}
-
 /* Live character editor */
 .live-stage { position: absolute; inset: 0; width: 100%; height: 100%; }
 .victory-card.rig-studio {
-  width: 790px;
+  width: 510px;
   max-width: 96vw;
   padding: 20px 24px;
   text-align: left;
@@ -881,7 +850,7 @@ svg.ico {
 }
 .rig-heading h2 { margin: 0; font-size: 21px; }
 .rig-heading .hud-btn { color: var(--ink-muted); }
-.rig-panes { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 12px 0; }
+.rig-panes { margin: 6px 0; }
 .rig-tools { height: 42px; }
 .rig-tools .hud-btn, #rigSwitchPane, .rig-actions .hud-btn { border: 1px solid var(--border); }
 .rig-switch { padding: 3px; border-radius: 10px; background: var(--surface-muted); gap: 2px; }
@@ -903,7 +872,7 @@ svg.ico {
   display: flex;
   justify-content: center;
 }
-.rig-frame canvas { display: block; width: min(100%, 46dvh); height: auto; aspect-ratio: 1; }
+.rig-frame canvas { display: block; width: min(100%, 36dvh); height: auto; aspect-ratio: 1; }
 #rigCanvas { touch-action: none; cursor: grab; }
 #rigCanvas:active { cursor: grabbing; }
 .rig-live { font-size: 14px; font-weight: 600; }
@@ -913,32 +882,19 @@ svg.ico {
 }
 #rigMessage { margin: 10px 0; font-size: 13px; }
 #rigMessage.warning { color: #984102; }
-.rig-motions { display: grid; grid-template-columns: repeat(6, 1fr); }
+.rig-motions { display: grid; grid-template-columns: repeat(3, 1fr); }
 .rig-motions button { padding: 9px 3px; background: var(--surface-muted); color: var(--ink); }
 .rig-motions button[aria-pressed=true] { background: #172744; color: #fff; }
-.rig-actions { margin-top: 16px; }
-.rig-actions .hud-btn { padding: 10px 16px; justify-content: center; font-weight: 600; }
+.rig-actions { margin-top: 10px; }
+.rig-actions .hud-btn { flex: 1; min-height: 44px; padding: 10px 16px; justify-content: center; font-weight: 600; }
 .rig-actions .hud-btn.success { background: #047857; color: white; }
 .rig-actions button:disabled { opacity: 0.45; cursor: default; }
-#rigSwitchPane { display: none; }
+#rigSwitchPane { display: flex; margin: 0 auto 10px; }
 @media (max-width: 670px) {
   .victory-card.rig-studio { padding: 14px; width: 420px; }
   .rig-heading h2 { font-size: 18px; }
-  .rig-panes { display: block; margin: 6px 0; }
-  .rig-studio:not(.editing) .rig-editor, .rig-studio.editing .rig-preview { display: none; }
   #rigSwitchPane { display: flex; width: 100%; justify-content: center; font-weight: 600; }
-  .rig-frame canvas { width: min(100%, 43dvh); }
-  .rig-motions { grid-template-columns: repeat(3, 1fr); }
-  .rig-actions .hud-btn { padding: 10px 6px; flex: 1; font-size: 12px; }
   #rigMessage { min-height: 2.8em; }
-}
-
-.rig-studio.whole-photo .rig-editor { display: none; }
-.rig-studio.whole-photo .rig-panes { display: block; }
-.rig-studio.whole-photo { width: 540px; }
-.rig-studio.whole-photo .rig-motions { grid-template-columns: repeat(3, 1fr); }
-@media (min-width: 671px) {
-  .rig-studio.whole-photo #rigSwitchPane, .rig-studio.whole-edit #rigSwitchPane { display: inline-flex; }
 }
 
 .stage-controls, #myDancers {
@@ -957,14 +913,28 @@ svg.ico {
 #myDancers [aria-pressed=true] { border-color: #38bdf8; box-shadow: 0 0 0 1px #0369a1; }
 #stageMotion { appearance: auto; background: #e6f5ed; color: #065f46; font-size: 14px; padding: 7px; }
 
-.rig-formats { margin-top: 12px; }
-.rig-formats button { flex: 1; padding: 9px 4px; }
-.gif-caption, .gif-mode .rig-switch:not(.rig-formats), .gif-mode .rig-preview,
-.rig-studio.gif-mode #rigSwitchPane { display: none; }
-.rig-studio.gif-mode { width: 540px; }
-.rig-studio.gif-mode .rig-panes, .rig-studio.gif-mode .rig-editor,
-.gif-mode .gif-caption { display: block; }
-.gif-mode .rig-motions { grid-template-columns: repeat(3, 1fr); }
-.gif-caption { font-size: 14px; }
-#rigHint { font-size: 12px; color: var(--ink-muted); max-width: 54%; }
+#playKinds { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; margin-top: 8px; }
+#playKinds button {
+  border: 1px solid var(--border); background: white; border-radius: 10px; color: var(--ink);
+  padding: 8px 2px; font: inherit; font-size: 14px; cursor: pointer;
+}
+#playKinds button[aria-pressed=true] { background: #e3f7ef; border-color: #047857; color: #065f46; font-weight: 700; }
+.rig-studio:not(.editing) .rig-editor,
+.rig-studio.editing :is(#playKinds, #rigMotions, .rig-actions) { display: none; }
+.rig-studio.editing { width: 860px; }
+.rig-studio.editing .rig-panes { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.rig-studio.editing canvas { width: min(100%, 54dvh); }
+.rig-studio.editing #rigSwitchPane {
+  background: #047857; color: white; justify-content: center; width: 100%; padding: 11px;
+}
+.rig-studio.editing #rigSwitchPane:disabled { opacity: .45; }
+@media (max-width: 600px) {
+  .rig-studio.editing .rig-panes { display: flex; flex-direction: column; gap: 6px; }
+  .rig-studio.editing #rigCanvas { width: min(100%, 41dvh); }
+  .rig-studio.editing .rig-preview { display: flex; align-items: center; gap: 8px; }
+  .rig-studio.editing .rig-preview .rig-tools { flex: 1; flex-direction: column; height: auto; }
+  .rig-studio.editing #motionCanvas { width: min(40vw, 21dvh); }
+  .rig-studio.editing .rig-preview .rig-frame { flex: 1.5; }
+}
+#rigMessage { text-align: center; min-height: 0; margin: 6px 0; }
 #gifProgress { font-size: 13px; text-align: center; color: #075985; }

@@ -41,37 +41,43 @@ const SketchMotion = (() => {
     for (const s of ['r', 'l']) {
       const sign = s === 'r' ? -1 : 1;
       const stride = sign * swing;
+      const hip = rest[s + '_hip'], knee = rest[s + '_knee'], foot = rest[s + '_foot'];
+      const legAngle = (a, b) => Math.atan2(sign * (b[0] - a[0]), b[1] - a[1]) / rad;
+      // Active steps start from the drawing's stance, with room for a kick.
+      const stance = Math.max(0, Math.min(24, legAngle(hip, foot)));
       let upper, lower, thigh, shin;
       switch (motion) {
         case 'wave_hello':
           upper = sign < 0 ? -34 + 6 * swing : 65 + 4 * beat;
           lower = sign < 0 ? -85 + 34 * Math.sin(phase * 3) : 77;
-          thigh = 12; shin = 9;
+          thigh = legAngle(hip, knee); shin = legAngle(knee, foot);
           break;
         case 'jumping':
           upper = 62 - 111 * leap; lower = 76 - 150 * leap;
-          thigh = 19 + 20 * Math.sin(phase) ** 2; shin = 8 - 22 * leap - 16 * swing ** 2;
+          thigh = stance + 4 + 12 * swing ** 2;
+          shin = stance - 3 - 10 * leap - 12 * swing ** 2;
           break;
         case 'jumping_jacks':
           upper = 74 - 134 * open; lower = 80 - 151 * open;
-          thigh = 4 + 31 * open; shin = thigh - 5 * swing ** 2;
+          thigh = stance * .45 + 22 * open; shin = thigh - 4 * swing ** 2;
           break;
         case 'dab':
           upper = 56 - (sign < 0 ? 66 : 85) * dab;
           lower = 60 - (sign < 0 ? 193 : 95) * dab;
-          thigh = 12 + (sign < 0 ? 27 : 8) * dab;
-          shin = 8 + (sign < 0 ? -19 : 15) * dab;
+          thigh = stance + (sign < 0 ? 16 : 3) * dab;
+          shin = stance + (sign < 0 ? -12 : 7) * dab;
           break;
         case 'zombie':
           upper = 19 + 12 * stride; lower = -26 + 13 * Math.sin(phase + sign);
-          thigh = 12 + 22 * stride; shin = 8 + 17 * stride - 16 * Math.max(0, sign * beat);
+          thigh = stance + 12 * stride; shin = stance + 10 * stride - 12 * Math.max(0, sign * beat);
           break;
         default:
           upper = 12 + 42 * stride; lower = -38 + 45 * stride + 9 * Math.cos(phase * 2);
-          thigh = 22 - 15 * stride; shin = 4 - 18 * stride - 9 * Math.cos(phase * 2);
+          thigh = stance + 4 - 6 * stride;
+          shin = stance - 3 - 8 * stride - 3 * Math.cos(phase * 2);
       }
       angle[s + '_shoulder'] = lean;
-      angle[s + '_hip'] = lean * 0.2;
+      angle[s + '_hip'] = lean;
       angle[s + '_elbow'] = sign === 1 ? upper : 180 - upper;
       angle[s + '_hand'] = sign === 1 ? lower : 180 - lower;
       angle[s + '_knee'] = 90 - sign * thigh;

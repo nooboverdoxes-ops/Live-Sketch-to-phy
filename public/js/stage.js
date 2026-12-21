@@ -17,6 +17,11 @@
   // Unlock audio on first click
   window.addEventListener('pointerdown', () => sound.unlock(), { once: true });
 
+  canvas.addEventListener('click', e => {
+    const point = renderer.screenToWorld(e.clientX, e.clientY);
+    if (socket.connected && renderer.contains(point)) socket.emit('character:tap', point);
+  });
+
   // Load QR code info
   fetch('/api/info')
     .then((r) => r.json())
@@ -84,7 +89,7 @@
   socket.on('queue:summary', ({ active, waiting }) => {
     levelHint.textContent = active
       ? 'กำลังสร้างอนิเมชัน' + (waiting ? ' · รออีก ' + waiting + ' คิว' : '…')
-      : 'วาดตัวละครแล้วกด "สร้างอนิเมชัน" เพื่อส่งขึ้นจอใหญ่';
+      : 'วาดรูป เลือกท่า แล้วกด "ปล่อยขึ้นจอ"';
   });
 
   // UI Controls

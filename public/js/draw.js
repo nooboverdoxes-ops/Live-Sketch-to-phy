@@ -1,4 +1,4 @@
-// iPad / Mobile Drawing Studio Controller (Touch, Apple Pencil, Paper Scan & Meta AI Dance)
+// iPad / Mobile Drawing Studio Controller (Touch, Apple Pencil, Paper Scan & Live Animation)
 (() => {
   // Keep control of published characters on a reload of this tab only.
   const randomId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
@@ -41,18 +41,9 @@
   const btnCancelScan = document.getElementById('btnCancelScan');
   const btnConfirmScan = document.getElementById('btnConfirmScan');
   const btnAnimateScan = document.getElementById('btnAnimateScan');
-  const animateModal = document.getElementById('animateModal');
-  const animateLoadingView = document.getElementById('animateLoadingView');
-  const animatePreviewView = document.getElementById('animatePreviewView');
-  const animateProgressFill = document.getElementById('animateProgressFill');
-  const animatePercentText = document.getElementById('animatePercentText');
-  const previewDancerImg = document.getElementById('previewDancerImg');
-  const btnDiscardDancer = document.getElementById('btnDiscardDancer');
-  const btnReleaseToStage = document.getElementById('btnReleaseToStage');
   const rigModal = document.getElementById('rigModal');
   const rigCanvas = document.getElementById('rigCanvas');
   const btnCancelRig = document.getElementById('btnCancelRig');
-  const btnConfirmRig = document.getElementById('btnConfirmRig');
 
   const stageControls = document.getElementById('stageControls');
   const stageMotion = document.getElementById('stageMotion');
@@ -68,8 +59,9 @@
     if (!myDancerIds.includes(id)) myDancerIds.push(id);
     selectedId = id;
   }
-  const actionLabels = ['เต้น', 'โยกทักทาย', 'กระโดด', 'เด้งตัว', 'เอียงตัว', 'ลอยไปมา'];
   for (const option of motionSelect.options) stageMotion.add(option.cloneNode(true));
+
+  const shuffleOption = new Option('สุ่มท่าอัตโนมัติ', 'shuffle');
 
   function updateMotionControl() {
     if (!myDancerIds.includes(selectedId)) selectedId = myDancerIds.at(-1);
@@ -98,7 +90,9 @@
         button.setAttribute('aria-pressed', active);
         if (active) myDancers.scrollLeft = button.offsetLeft - myDancers.firstChild.offsetLeft;
       }
-      stageMotion.value = pendingGif?.id === selectedId ? pendingGif.motion : motion;
+      if (body.live && !shuffleOption.parentNode) stageMotion.add(shuffleOption);
+      if (!body.live) shuffleOption.remove();
+      stageMotion.value = body.live?.shuffle ? 'shuffle' : pendingGif?.id === selectedId ? pendingGif.motion : motion;
       stageMotion.disabled = changing || !socket.connected || !!(body.gifUrl && pendingGif);
       updateMotionLabels();
     } else {
@@ -127,7 +121,7 @@
   });
   socket.on('character:motion', data => {
     renderer.changeMotion(data);
-    if (data.id === selectedId) stageMotion.value = data.motion;
+    if (data.id === selectedId) stageMotion.value = data.shuffle ? 'shuffle' : data.motion;
     if (data.gifUrl) {
       const thumb = myDancers.children[myDancerIds.indexOf(data.id)]?.firstChild;
       if (thumb) thumb.src = data.gifUrl;
@@ -140,21 +134,14 @@
     gifProgress.hidden = !working;
     gifProgress.textContent = state.status === 'queued' ? 'เปลี่ยนท่า GIF · รออีก ' + state.ahead + ' คิว'
       : working ? 'กำลังสร้าง GIF ท่าใหม่ ' + state.percent + '% · ระหว่างนี้เล่นท่าเดิม' : '';
-    if (started || !working) {
-      updateMotionControl();
-      if (rigState) updateRig();
-    }
+    if (started || !working) updateMotionControl();
     if (state.status === 'error') alert('ยังเล่นท่าเดิมอยู่ · ' + state.message);
   });
-  let labeledItem;
   function updateMotionLabels() {
-    const item = renderer.live?.items.get(selectedId);
-    if (item === labeledItem) return;
-    labeledItem = item;
-    Array.from(stageMotion.options).forEach((option, index) => {
-      const mode = item && AutoMotion.choose(item, option.value, SketchMotion);
-      option.textContent = mode && mode !== 'full' && mode !== 'gentle'
-        ? actionLabels[index] : motionSelect.options[index].textContent;
+    const body = renderer.bodies.get(selectedId);
+    const kind = body?.live?.kind || body?.gifKind;
+    Array.from(motionSelect.options).forEach((option, index) => {
+      stageMotion.options[index].textContent = PlayMotion.labels[kind]?.[index] || option.textContent;
     });
   }
 
@@ -167,22 +154,23 @@
   const pause = document.getElementById('rigPause');
   const releaseLive = document.getElementById('btnReleaseLive');
   const motions = document.getElementById('rigMotions');
-  const formatLive = document.getElementById('formatLive');
-  const formatGif = document.getElementById('formatGif');
-  const rigHint = document.getElementById('rigHint');
-  function setFormat(gif) {
+  const playingPose = document.getElementById('playingPose');
+  const rigTitle = document.getElementById('rigTitle');
+  const kinds = document.getElementById('playKinds');
+  for (const button of kinds.children) button.onclick = () => {
     if (!rigState || sending) return;
-    rigState.gif = gif;
-    if (gif) rigState.detailed = false;
+    if (SketchRig.issue(rigState.joints)) {
+      rigState.joints = lastRig.joints = JSON.parse(JSON.stringify(rigState.analysis.joints));
+    }
+    rigState.kind = lastRig.kind = button.value;
+    rigState.requestId = randomId();
+    rigState.paused = false;
     rigState.editingJoints = false;
-    rigCard.classList.remove('editing');
+    refreshMesh();
     updateRig();
-  }
-  formatLive.onclick = () => setFormat(false);
-  formatGif.onclick = () => setFormat(true);
+  };
   const labels = { crown: 'หัว', head: 'คอ', torso: 'อก', hip: 'เอว', shoulder: 'ไหล่', elbow: 'ศอก', hand: 'มือ', knee: 'เข่า', foot: 'เท้า' };
   const colors = { crown: '#FCD34D', head: '#FCD34D', torso: '#60A5FA', hip: '#34D399', hand: '#FB7185', foot: '#C084FC' };
-  const simpleBones = [['head', 'torso'], ['torso', 'hip'], ['torso', 'r_hand'], ['torso', 'l_hand'], ['hip', 'r_foot'], ['hip', 'l_foot']];
   let livePreview, lastRig, rigState;
   let canGoLive = false;
   socket.on('world:permissions', permissions => {
@@ -206,54 +194,41 @@
     const r = rigState;
     if (!r) return;
     const mode = modeFor(r);
-    const whole = !r.gif && mode !== 'full' && mode !== 'gentle';
-    rigCard.classList.toggle('gif-mode', r.gif);
-    formatLive.setAttribute('aria-pressed', !r.gif);
-    formatGif.setAttribute('aria-pressed', r.gif);
-    releaseLive.hidden = r.gif;
-    btnConfirmRig.hidden = !r.gif;
-    rigHint.textContent = r.gif ? 'เปลี่ยนท่าบนจอได้ โดยรอสร้าง GIF ใหม่' : 'เปลี่ยนท่าบนจอได้ทันที';
+    const human = r.kind === 'human';
+    for (const button of kinds.children) button.setAttribute('aria-pressed', button.value === r.kind);
     rigCard.dataset.motionMode = mode;
     const issue = SketchRig.issue(r.joints);
-    rigCard.classList.toggle('whole-photo', whole && !r.editingJoints && !issue);
-    rigCard.classList.toggle('whole-edit', whole && !!r.editingJoints);
-    if (issue) rigCard.classList.add('editing');
-    if (whole && !r.editingJoints && !issue) rigCard.classList.remove('editing');
-    releaseLive.disabled = !!issue || !canGoLive || !livePreview || sending;
-    btnConfirmRig.disabled = sending || !!pendingGif;
+    rigCard.classList.toggle('editing', human && (!!issue || !!r.editingJoints));
+    const editing = rigCard.classList.contains('editing');
+    releaseLive.disabled = !!issue || sending || !canGoLive || !livePreview;
+    releaseLive.textContent = sending ? 'กำลังส่ง…' : 'ปล่อยขึ้นจอ';
+    rigTitle.textContent = editing ? 'ปรับข้อต่อ' : 'เลือกท่าให้ตัวละคร';
     simple.setAttribute('aria-pressed', !r.detailed);
     detail.setAttribute('aria-pressed', r.detailed);
-    pane.textContent = rigCard.classList.contains('editing') ? 'ดูตัวอย่างสด' :
-      'ปรับข้อต่อ';
-    pane.hidden = whole && !issue && !r.editingJoints && !!livePreview;
+    pane.textContent = editing ? 'ใช้ตำแหน่งนี้' : 'ปรับข้อต่อ';
+    pane.disabled = !!issue || sending;
+    pane.hidden = !human;
     pause.textContent = r.paused ? 'เล่นต่อ' : 'หยุดชั่วคราว';
     pause.setAttribute('aria-pressed', r.paused);
     for (const button of motions.children) button.setAttribute('aria-pressed', button.value === r.motion);
     Array.from(motions.children).forEach((button, index) => {
-      button.textContent = whole ? actionLabels[index] : motionSelect.options[index].textContent;
+      button.textContent = human ? motionSelect.options[index].textContent : PlayMotion.labels[r.kind][index];
     });
-    if (r.gif) {
-      message.classList.toggle('warning', !!pendingGif);
-      message.textContent = pendingGif ? 'รอเปลี่ยนท่า GIF บนจอให้เสร็จก่อนสร้างตัวใหม่'
-        : 'เลือกท่าแล้วกดสร้างตัวอย่าง GIF · เหมาะกับรูปคนที่เห็นแขนขาชัด';
-      drawRigCanvas();
-      return;
-    }
-    const warning = issue || (!livePreview ? 'อุปกรณ์นี้เปิดตัวอย่างไม่ได้ ลองเลือก GIF' :
-      !canGoLive ? 'เซิร์ฟเวอร์ยังไม่พร้อมสำหรับโหมดสด ใช้ GIF ได้' : '');
+    playingPose.textContent = motions.querySelector('[aria-pressed=true]').textContent;
+    const warning = issue || (!livePreview ? 'อุปกรณ์นี้เปิดตัวอย่างสดไม่ได้' :
+      !canGoLive ? 'รอเชื่อมต่อกับจอใหญ่' : '');
     message.classList.toggle('warning', !!warning);
-    message.textContent = warning || (whole
-      ? AutoMotion.names[mode] + ' · เก็บรูปไว้ทั้งภาพ เลือกท่าแล้วปล่อยขึ้นจอได้เลย'
-      : mode === 'gentle' ? 'ปรับให้ขยับเบาลงเพื่อรักษารูปวาด' :
-        r.detailed ? 'ลากจุดเพื่อปรับท่าทางแบบละเอียด · GIF ใช้เฉพาะ 7 จุดหลัก' :
-        'ลองเปลี่ยนท่าหรือปรับข้อต่อให้ตรงรูป ก่อนปล่อยขึ้นจอ');
+    message.textContent = warning || (editing ? 'ลากจุดให้ตรงกับรูป ปล่อยนิ้วเพื่อดูท่าที่ปรับแล้ว'
+      : human && mode === 'safe' ? 'ขยับทั้งภาพเพื่อให้รูปอยู่ครบ' : '');
+    message.hidden = !message.textContent;
+    if (!r.editingJoints && !issue) return;
     drawRigCanvas();
   }
 
   function refreshMesh() {
     if (!rigState || !livePreview) return;
     if (SketchRig.issue(rigState.joints)) return;
-    livePreview.add('preview', rigState.img, rigState.joints);
+    livePreview.add('preview', rigState.img, rigState.joints, rigState.kind);
   }
 
   function animatePreview() {
@@ -278,9 +253,10 @@
     button.textContent = option.textContent;
     button.addEventListener('click', () => {
       if (!rigState || sending) return;
-      if (!rigState.gif && SketchRig.issue(rigState.joints)) return;
+      if (SketchRig.issue(rigState.joints)) return;
       if (rigState.motion !== button.value) rigState.requestId = randomId();
       rigState.motion = motionSelect.value = button.value;
+      rigState.seconds = 0;
       rigState.paused = false;
       rigState.editingJoints = false;
       rigCard.classList.remove('editing');
@@ -292,7 +268,8 @@
   detail.onclick = () => { rigState.detailed = true; updateRig(); };
   pause.onclick = () => { rigState.paused = !rigState.paused; updateRig(); };
   pane.onclick = () => {
-    rigState.editingJoints = rigCard.classList.toggle('editing');
+    rigState.editingJoints = !rigCard.classList.contains('editing');
+    rigState.paused = false;
     updateRig();
   };
   document.getElementById('rigReset').onclick = () => {
@@ -325,7 +302,9 @@
 
     // Draw high-contrast skeleton bones (dark outline + white core -> readable on ANY color!)
     ctx.lineCap = 'round';
-    for (const [aKey, bKey] of (rigState.detailed ? SketchRig.bones : simpleBones)) {
+    // The simplified view hides handles, not the actual shoulder and elbow path.
+    for (const [aKey, bKey] of SketchRig.bones) {
+      if (!rigState.detailed && bKey === 'crown') continue;
       const a = toCanvas(aKey);
       const b = toCanvas(bKey);
       ctx.beginPath();
@@ -383,7 +362,7 @@
     }
   }
 
-  function openRigModal(imageDataUrl, motion, fromDraft = false, gif = false) {
+  function openRigModal(imageDataUrl, motion, fromDraft = false) {
     const img = new Image();
     img.onload = () => {
       const W = rigCanvas.width;
@@ -397,9 +376,12 @@
       ctx.canvas.width = img.width;
       ctx.canvas.height = img.height;
       ctx.drawImage(img, 0, 0);
-      const analysis = SketchRig.analyze(ctx.getImageData(0, 0, img.width, img.height));
-      // A dot or a horizontal line can have no usable joint spacing. Keep an
-      // editable reference layout for the legacy GIF adapter only.
+      const pixels = ctx.getImageData(0, 0, img.width, img.height);
+      const analysis = SketchRig.analyze(pixels);
+      const suggested = LiveRenderer.prepareRig(pixels, analysis);
+      const kind = lastRig?.imageDataUrl === imageDataUrl ? lastRig.kind : suggested;
+      // A dot or a horizontal line can have no usable joint spacing. Keep a
+      // valid reference layout so the drawing can still move as one piece.
       if (SketchRig.issue(analysis.joints)) {
         analysis.joints = {
           crown: [0.5, 0.1], head: [0.5, 0.28], torso: [0.5, 0.41], hip: [0.5, 0.62],
@@ -410,8 +392,8 @@
         };
       }
       const joints = lastRig?.imageDataUrl === imageDataUrl ? lastRig.joints : JSON.parse(JSON.stringify(analysis.joints));
-      lastRig = { imageDataUrl, joints };
-      rigState = { imageDataUrl, motion, fromDraft, gif, img, drawRect, joints, analysis, requestId: randomId(),
+      lastRig = { imageDataUrl, joints, kind };
+      rigState = { imageDataUrl, motion, kind, fromDraft, img, drawRect, joints, analysis, requestId: randomId(),
         uncertain: analysis.uncertain, detailed: false, seconds: 0, paused: false, lastFrame: performance.now() };
       rigCard.classList.toggle('editing', !!SketchRig.issue(joints));
       try {
@@ -482,38 +464,7 @@
   rigCanvas.addEventListener('pointercancel', endRigDrag);
   rigCanvas.addEventListener('lostpointercapture', endRigDrag);
 
-  let animation = null;
   let sending = false;
-  const statusText = document.getElementById('animateStatusText');
-  const cancelRender = document.getElementById('btnCancelRender');
-
-  function returnToDrawing(released = false) {
-    const { fromDraft, chooseAgain, imageDataUrl, motion } = animation;
-    animation = null;
-    animateModal.classList.remove('show');
-    previewDancerImg.removeAttribute('src');
-    if (released) {
-      lastRig = null;
-      if (fromDraft) clearCreatureDraft();
-      else lastScanResult = null;
-      updateMotionControl();
-      sound.playPop();
-    } else if (chooseAgain) {
-      openRigModal(imageDataUrl, motion, fromDraft, true);
-    } else if (!fromDraft && lastScanResult) {
-      scanModal.classList.add('show');
-    }
-  }
-
-  function showLoading(text, percent = 0) {
-    statusText.textContent = text;
-    animateLoadingView.style.display = 'block';
-    animatePreviewView.style.display = 'none';
-    animateProgressFill.style.width = percent + '%';
-    animatePercentText.textContent = percent ? percent + '%' : '';
-    cancelRender.disabled = socket.connected && !animation.id;
-    animateModal.classList.add('show');
-  }
 
   btnCancelRig.addEventListener('click', () => {
     if (sending) return;
@@ -522,14 +473,14 @@
   });
 
   releaseLive.addEventListener('click', async () => {
-    if (!rigState || sending || !canGoLive || SketchRig.issue(rigState.joints)) return;
+    if (!rigState || sending || rigState.editingJoints || SketchRig.issue(rigState.joints)) return;
+    if (!canGoLive || !livePreview) return;
     if (!socket.connected) return alert('รอเชื่อมต่อกับจอใหญ่ก่อนส่งภาพ');
-    const { imageDataUrl, motion, joints, fromDraft, requestId } = rigState;
+    const { imageDataUrl, motion, joints, fromDraft, requestId, kind } = rigState;
     sending = true;
-    releaseLive.textContent = 'กำลังส่ง…';
     updateRig();
     try {
-      const reply = await socket.timeout(8000).emitWithAck('character:live', { requestId, imageDataUrl, motion, joints });
+      const reply = await socket.timeout(8000).emitWithAck('character:live', { requestId, imageDataUrl, motion, joints, kind });
       if (!reply.ok) throw new Error();
       selectDancer(reply.id);
       closeRig();
@@ -542,69 +493,7 @@
       alert('ยังไม่ได้รับคำยืนยันจากจอใหญ่ รูปของคุณยังอยู่ ลองส่งอีกครั้ง');
     } finally {
       sending = false;
-      releaseLive.textContent = 'ปล่อยขึ้นจอ';
       updateRig();
-    }
-  });
-
-  btnConfirmRig.addEventListener('click', () => {
-    if (!rigState || animation || sending) return;
-    if (!socket.connected) return alert('รอเชื่อมต่อกับจอใหญ่ก่อนส่งภาพ');
-    const { imageDataUrl, motion, fromDraft } = rigState;
-    const joints = Object.fromEntries(SketchRig.simple.map(key => [key, rigState.joints[key]]));
-    animation = { fromDraft, imageDataUrl, motion };
-    closeRig();
-    showLoading('กำลังส่งภาพเข้าคิว');
-    socket.emit('character:animate', { imageDataUrl, motion, joints });
-  });
-
-  function discard() {
-    if (!animation) return;
-    if (!socket.connected) {
-      returnToDrawing();
-      return;
-    }
-    if (animation.id) socket.emit('character:discard', { id: animation.id });
-  }
-  cancelRender.addEventListener('click', discard);
-  btnDiscardDancer.addEventListener('click', () => {
-    if (!animation || animation.releasing) return;
-    animation.chooseAgain = true;
-    discard();
-  });
-  btnReleaseToStage.addEventListener('click', () => {
-    if (!socket.connected || !animation?.id || animation.releasing) return;
-    animation.releasing = true;
-    btnReleaseToStage.disabled = true;
-    socket.emit('character:release', { id: animation.id });
-  });
-
-  socket.on('character:state', state => {
-    if (!animation) {
-      // The user went back to editing while offline.
-      if (state.id && state.status !== 'released') socket.emit('character:discard', { id: state.id });
-      return;
-    }
-    if (state.status === 'released' || (animation.releasing && state.lastReleased === animation.id)) {
-      selectDancer(state.bodyId);
-      return returnToDrawing(true);
-    }
-    if (state.status === 'idle' || state.status === 'error') {
-      returnToDrawing();
-      if (state.message) alert(state.message);
-      return;
-    }
-    animation.id = state.id;
-    if (state.status === 'queued') return showLoading('รออีก ' + state.ahead + ' คิว');
-    if (state.status === 'rendering') return showLoading('กำลังสร้างท่าทางให้ตัวละคร', state.percent);
-    if (state.status === 'preview') {
-      animation.releasing = false;
-      btnReleaseToStage.disabled = false;
-      previewDancerImg.src = state.gifUrl;
-      animateLoadingView.style.display = 'none';
-      animatePreviewView.style.display = 'block';
-      animateModal.classList.add('show');
-      sound.playCreatureBirth();
     }
   });
 
@@ -666,7 +555,8 @@
   socket.on('disconnect', () => {
     connDot.classList.add('offline');
     stageMotion.disabled = true;
-    if (animation) showLoading('ขาดการเชื่อมต่อ กำลังเชื่อมต่อใหม่…');
+    canGoLive = false;
+    if (rigState) updateRig();
   });
   socket.on('clients:count', (stats) => {
     playersCountBadge.textContent = `${Math.max(1, stats.ipads || 1)} คน`;
@@ -701,10 +591,12 @@
   });
   const ERASER_WIDTH = 30;
   let activeEraserStroke = null;
+  let grabStart = null;
+  const nearGrabStart = e => grabStart && Math.hypot(e.clientX - grabStart.x, e.clientY - grabStart.y) < 9;
 
   // Pointer & Apple Pencil / Pen Tablet drawing
   canvas.addEventListener('pointerdown', (e) => {
-    if (activePointerId !== null || sending || animation) return;
+    if (activePointerId !== null || sending) return;
     const pt = renderer.screenToWorld(e.clientX, e.clientY);
     if (!renderer.contains(pt)) return;
     sound.unlock();
@@ -724,6 +616,7 @@
       return;
     }
     if (activeTool === 'grab') {
+      grabStart = { x: e.clientX, y: e.clientY, time: e.timeStamp };
       if (socket.connected) socket.emit('grab:start', pt);
       return;
     }
@@ -763,7 +656,11 @@
       }
       return;
     }
-    if (activeTool === 'grab') { socket.volatile.emit('grab:move', pt); return; }
+    if (activeTool === 'grab') {
+      if (!nearGrabStart(e)) grabStart = null;
+      socket.volatile.emit('grab:move', pt);
+      return;
+    }
 
     if (currentStrokeId) {
       const last = strokePoints[strokePoints.length - 1];
@@ -783,7 +680,9 @@
       return;
     }
     if (activeTool === 'grab') {
-      if (socket.connected) socket.emit('grab:end');
+      const tap = e.type === 'pointerup' && nearGrabStart(e) && e.timeStamp - grabStart.time < 350;
+      grabStart = null;
+      if (socket.connected) socket.emit('grab:end', { tap: !!tap });
       return;
     }
     if (!currentStrokeId) return;
@@ -859,8 +758,9 @@
       updateMotionControl();
       requestAnimationFrame(() => renderer.resize());
       if (activeTool === 'creature') levelHint.textContent = 'วาดตัวละครแล้วกด "สร้างอนิเมชัน"';
-      else if (activeTool === 'eraser') levelHint.textContent = 'ลบเส้นร่าง หรือแตะลบผลงานของตัวเองเมื่อไม่มีภาพร่าง';
-      else if (activeTool === 'grab') levelHint.textContent = 'จับลากหรือเหวี่ยงตัวละครที่ลอยอยู่';
+      else if (activeTool === 'eraser') levelHint.textContent = 'ลบเส้นร่าง หรือแตะลบผลงานของตัวเอง';
+      else if (activeTool === 'grab') levelHint.textContent = 'แตะให้เด้ง หรือลากเพื่อเหวี่ยงตัวละคร';
+      renderer.drawingHint = activeTool === 'creature' ? null : levelHint.textContent;
     });
   });
 
@@ -873,7 +773,7 @@
   });
 
   btnAnimateMeta.addEventListener('click', () => {
-    if (sending || animation || activePointerId !== null || !creatureDraftStrokes.length) return;
+    if (sending || activePointerId !== null || !creatureDraftStrokes.length) return;
     sound.unlock();
     const imageDataUrl = renderDraftToPng(creatureDraftStrokes);
     if (!imageDataUrl) return alert('ภาพร่างว่างเปล่า กรุณาวาดก่อนส่ง');
@@ -883,7 +783,7 @@
 
   let draftRequest = null;
   async function commit(scan) {
-    if (sending || animation || activePointerId !== null) return;
+    if (sending || activePointerId !== null) return;
     if (!socket.connected) return alert('รอเชื่อมต่อกับจอใหญ่ก่อนส่งภาพ');
     if (scan ? !lastScanResult : !creatureDraftStrokes.length) return;
     if (!scan && !renderDraftToPng(creatureDraftStrokes)) return alert('ภาพร่างว่างเปล่า กรุณาวาดก่อนส่ง');
@@ -913,7 +813,7 @@
   }
   btnBringToLife.addEventListener('click', () => commit(false));
   btnClearDraft.addEventListener('click', () => {
-    if (!sending && !animation && activePointerId === null) clearCreatureDraft();
+    if (!sending && activePointerId === null) clearCreatureDraft();
   });
 
   // Paper Scanner
@@ -933,7 +833,7 @@
   }
 
   btnScanPaper.addEventListener('click', () => {
-    if (sending || animation || activePointerId !== null) return;
+    if (sending || activePointerId !== null) return;
     sound.unlock();
     paperFileInput.value = '';
     paperFileInput.click();
@@ -1001,7 +901,6 @@
 
   function loop() {
     renderer.render();
-    updateMotionLabels();
     animatePreview();
     requestAnimationFrame(loop);
   }

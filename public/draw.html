@@ -110,17 +110,20 @@
     <div id="rigModal" class="victory-overlay" role="dialog" aria-modal="true" aria-labelledby="rigTitle">
       <div class="victory-card rig-studio">
         <header class="rig-heading">
-          <h2 id="rigTitle">ลองขยับตัวละคร</h2>
+          <h2 id="rigTitle">เลือกท่าให้ตัวละคร</h2>
           <button id="btnCancelRig" class="hud-btn" type="button">กลับไปแก้รูป</button>
         </header>
-        <div class="rig-switch rig-formats" role="group" aria-label="รูปแบบแอนิเมชัน">
-          <button id="formatLive" aria-pressed="true">สด · ขึ้นจอทันที</button>
-          <button id="formatGif" aria-pressed="false">GIF · รอสร้าง</button>
+        <div id="playKinds" role="group" aria-label="วาดอะไรมา">
+          <button value="human">🧍 คน</button>
+          <button value="land">🐶 สัตว์บก</button>
+          <button value="water">🐟 สัตว์น้ำ</button>
+          <button value="air">🦋 สัตว์บิน</button>
+          <button value="vehicle">🚗 รถ / ยาน</button>
+          <button value="free">⭐ อื่น ๆ</button>
         </div>
         <div class="rig-panes">
           <section class="rig-editor">
             <div class="rig-tools">
-              <strong class="gif-caption">จัด 7 จุดให้ตรงกับตัวละคร</strong>
               <div class="rig-switch">
                 <button id="rigSimple" aria-pressed="true">7 จุด</button>
                 <button id="rigDetail" aria-pressed="false">16 จุด</button>
@@ -133,7 +136,8 @@
           </section>
           <section class="rig-preview">
             <div class="rig-tools">
-              <span class="rig-live">ตัวอย่างสด</span>
+              <span class="rig-live" id="playingPose">กำลังเล่น</span>
+
               <button id="rigPause" class="hud-btn" aria-pressed="false">หยุดชั่วคราว</button>
             </div>
             <div class="rig-frame">
@@ -145,39 +149,7 @@
         <p id="rigMessage" role="status"></p>
         <div id="rigMotions" class="rig-motions" role="group" aria-label="เลือกท่าทาง"></div>
         <div class="rig-actions">
-          <span id="rigHint">เปลี่ยนท่าบนจอได้ทันที</span>
-          <button id="btnConfirmRig" class="hud-btn success" hidden>สร้างตัวอย่าง GIF</button>
           <button id="btnReleaseLive" class="hud-btn success">ปล่อยขึ้นจอ</button>
-        </div>
-      </div>
-    </div>
-
-    <!-- Loading & Character Preview Modal (Before releasing to Big Screen Stage!) -->
-    <div id="animateModal" class="victory-overlay">
-      <div class="victory-card" style="width:400px;">
-        <!-- State 1: Loading -->
-        <div id="animateLoadingView">
-          <div class="studio-spinner"></div>
-          <h2>กำลังสร้างอนิเมชัน...</h2>
-          <p id="animateStatusText">กำลังส่งภาพเข้าคิว</p>
-          <div class="progress-track">
-            <div id="animateProgressFill" class="progress-fill"></div>
-          </div>
-          <div id="animatePercentText" style="margin-top:8px; font-size:12.5px; font-weight:600; color:var(--ink-muted);">0%</div>
-          <button id="btnCancelRender" class="hud-btn" style="margin-top:16px;">ยกเลิกและกลับไปแก้รูป</button>
-        </div>
-
-        <!-- State 2: Preview Ready -> Kid taps "ปล่อยขึ้นจอใหญ่" -->
-        <div id="animatePreviewView" style="display:none;">
-          <h2>ตัวอย่าง GIF</h2>
-          <p>เปลี่ยนท่าบนจอได้ ระบบจะสร้าง GIF ใหม่ทุกครั้ง</p>
-          <div style="background:#0E1525; border-radius:14px; padding:12px; margin-bottom:16px; display:flex; align-items:center; justify-content:center; min-height:210px; border:1px solid var(--border);">
-            <img id="previewDancerImg" alt="Dancing Character Preview" style="max-width:210px; max-height:210px; object-fit:contain;" />
-          </div>
-          <div class="victory-actions">
-            <button id="btnDiscardDancer" class="hud-btn" style="border-color:var(--border);">กลับไปเลือกท่า</button>
-            <button id="btnReleaseToStage" class="hud-btn success">ปล่อยขึ้นจอใหญ่</button>
-          </div>
         </div>
       </div>
     </div>
@@ -226,6 +198,7 @@
   <script src="/js/rig.js"></script>
   <script src="/js/motion.js"></script>
   <script src="/js/autoMotion.js"></script>
+  <script src="/js/playMotion.js"></script>
   <script src="/js/liveRenderer.js"></script>
   <script src="/js/renderer.js"></script>
   <script src="/js/paperScanner.js"></script>

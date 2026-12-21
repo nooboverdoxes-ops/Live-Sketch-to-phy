@@ -64,3 +64,18 @@ test('motion change starts at the old pose and reaches the new one without chang
     }
   }
 });
+
+test('dance steps keep knees near the leg axis and waving preserves each foot angle', () => {
+  const rest = motion.bind(rig.analyze(figure()).joints, 280, 320);
+  const angle = (a, b) => Math.atan2(b[0] - a[0], b[1] - a[1]) * 180 / Math.PI;
+  const wave = motion.pose(rest, 'wave_hello', .2, 275).points;
+  for (const side of ['r', 'l']) {
+    const hip = side + '_hip', knee = side + '_knee', foot = side + '_foot';
+    assert.ok(Math.abs(angle(wave[hip], wave[foot]) - angle(rest[hip], rest[foot])) < 1e-5);
+    for (let step = 0; step < 48; step++) {
+      const { points } = motion.pose(rest, 'jesse_dance', motion.cycle('jesse_dance') * step/48, 275);
+      const bend = angle(points[hip], points[knee]) - angle(points[knee], points[foot]);
+      assert.ok(Math.abs(bend) <= 12, 'unexpected dance knee bend ' + bend);
+    }
+  }
+});

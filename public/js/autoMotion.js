@@ -1,7 +1,8 @@
 // The same silhouette and motion checks run on the preview and on every display.
 const AutoMotion = (() => {
+  const rig = typeof module === 'undefined' ? SketchRig : require('./rig');
   const names = {
-    full: 'ขยับแขนขา', gentle: 'ขยับเบา ๆ', chibi: 'โยกทั้งตัว',
+    full: 'ขยับแขนขา', parts: 'ขยับแยกชิ้น', gentle: 'ขยับเบา ๆ', chibi: 'โยกทั้งตัว',
     soft: 'เด้งดึ๋ง', safe: 'ขยับทั้งภาพ'
   };
 
@@ -36,6 +37,86 @@ const AutoMotion = (() => {
     if (!analysis.uncertain && arms > 0.84 && arms > 1.55 * waist &&
         head < 0.74 && legGap > h * 0.05 && legRows > h * 0.14) return 'full';
     return density > 0.34 && density < 0.86 ? 'soft' : 'safe';
+  }
+
+  // A very large round head can be wider than both hands. Look for a neck
+  // *below* the widest rows, then search for the hands only below that neck.
+  function fitLargeHead({ width, height, data }, analysis) {
+    const { left, right, top, bottom } = analysis.bounds;
+    const h = bottom - top + 1, w = right - left + 1;
+    if (h < 50 || w > h || analysis.uncertain) return;
+    const rows = [];
+    for (let y = top; y <= bottom; y++) {
+      let lo = right + 1, hi = left - 1;
+      for (let x = left; x <= right; x++) {
+        if (data[4 * (y * width + x) + 3] < 26) continue;
+        lo = Math.min(x, lo);
+        hi = x;
+      }
+      if (hi >= lo) rows.push({ y, lo, hi, span: hi-lo+1, t: (y-top)/h });
+    }
+    const widest = rows.filter(r => r.t < .5 && r.span > w * .9);
+    if (widest.length < h * .12) return;
+    const neck = rows.filter(r => r.t > .43 && r.t < .69 && r.span < w * .5)
+      .sort((a,b) => a.span - b.span)[0];
+    if (!neck) return;
+    const cx = Math.round((neck.lo + neck.hi) / 2);
+    const gap = rows.find(r => r.t >= neck.t + .13 && r.lo < cx && r.hi > cx &&
+      data[4 * (r.y * width + cx) + 3] < 26);
+    if (!gap || gap.t > .91) return;
+    const arms = rows.filter(r => r.y > neck.y && r.y < gap.y);
+    const footRows = rows.filter(r => r.y > gap.y);
+    const point = (x,y) => analysis.snap([(x+.5)/width, (y+.5)/height], .035);
+    const chest = neck.y + (gap.y - neck.y) * .24;
+    const waist = gap.y - h * .04;
+    const joints = {
+      crown: point(cx, top + (neck.y-top)*.38), head: point(cx, neck.y),
+      torso: point(cx, chest), hip: point(cx, waist)
+    };
+    for (const side of ['r','l']) {
+      const sign = side === 'r' ? -1 : 1;
+      const offset = r => sign < 0 ? cx - r.lo : r.hi - cx;
+      const outer = list => list.reduce((best,r) => !best || offset(r) > offset(best) ? r : best, null);
+      const hand = outer(arms), foot = outer(footRows);
+      if (!hand || !foot || offset(hand) < neck.span * .65) return;
+      const reach = offset(hand) - w*.035;
+      const radius = neck.span * .42;
+      const at = (x,y) => point(cx + sign*x, y);
+      joints[side+'_shoulder'] = at(radius, chest);
+      joints[side+'_elbow'] = at((radius+reach)/2, (chest+hand.y)/2);
+      joints[side+'_hand'] = at(reach, hand.y);
+      joints[side+'_hip'] = at(radius*.6, gap.y - h*.02);
+      joints[side+'_knee'] = at(radius*.7, (gap.y+bottom)/2);
+      joints[side+'_foot'] = at(offset(foot)-w*.035, foot.y);
+    }
+    if (!rig.issue(joints)) return joints;
+  }
+
+  // Require a supported spine and two distinct legs before cutting up a
+  // human drawing. Check the actual edited joints on the preview and stage.
+  function supportsParts({ data, width, height }, { bounds }, joints) {
+    const { left, right, top, bottom } = bounds;
+    const w = right-left+1, h = bottom-top+1;
+    if (w < 20 || h < 32 || w > h*1.8 || w < h*.24) return false;
+    const cx = Math.floor(joints.hip[0]*width);
+    const neck = Math.floor(joints.head[1]*height);
+    const hip = Math.floor(joints.hip[1]*height);
+    if (cx <= left || cx >= right || hip - neck < h*.10 ||
+        (joints.l_foot[0]-joints.r_foot[0])*width < w*.12) return false;
+    let spine = 0, legs = 0;
+    for (let y = neck; y <= bottom; y++) {
+      let mid = false, before = false, after = false;
+      const tolerance = w * (y < hip ? .08 : .022);
+      for (let x = left; x <= right; x++) {
+        if (data[4*(y*width+x)+3] < 26) continue;
+        if (Math.abs(x-cx) <= tolerance) mid = true;
+        else if (x < cx) before = true;
+        else after = true;
+      }
+      if (y < hip && mid) spine++;
+      if (y > hip && y > top + h*.72 && before && after && !mid) legs++;
+    }
+    return spine >= (hip-neck)*.72 && legs >= h*.045;
   }
 
   // Whole-image poses are continuous affine transforms with a positive determinant.
@@ -100,7 +181,7 @@ const AutoMotion = (() => {
     if (item.mode !== 'full') return item.mode;
     if (item.checked.has(motion)) return item.checked.get(motion);
     const height = item.bounds.bottom - item.bounds.top + 1;
-    let result = 'safe';
+    let result = item.kind === 'human' ? 'parts' : 'safe';
     for (const amount of [1, 0.36]) {
       let ok = true;
       for (let k = 0; k < 12; k++) {
@@ -113,6 +194,6 @@ const AutoMotion = (() => {
     return result;
   }
 
-  return { classify, names, whole, quality, choose, attenuate };
+  return { classify, fitLargeHead, supportsParts, names, whole, quality, choose, attenuate };
 })();
 if (typeof module !== 'undefined') module.exports = AutoMotion;
