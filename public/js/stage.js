@@ -103,10 +103,14 @@
   });
 
   btnFullscreen.addEventListener('click', () => {
-    if (!document.fullscreenElement) {
-      document.documentElement.requestFullscreen().catch(() => {});
+    const docEl = document.documentElement;
+    const isFull = document.fullscreenElement || document.webkitFullscreenElement;
+    if (!isFull) {
+      const req = docEl.requestFullscreen || docEl.webkitRequestFullscreen;
+      if (req) Promise.resolve(req.call(docEl)).catch(() => {});
     } else {
-      document.exitFullscreen().catch(() => {});
+      const exit = document.exitFullscreen || document.webkitExitFullscreen;
+      if (exit) Promise.resolve(exit.call(document)).catch(() => {});
     }
   });
 

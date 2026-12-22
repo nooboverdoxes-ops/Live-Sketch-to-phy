@@ -1,5 +1,4 @@
-// Clean Editorial Deep Space Canvas Renderer (60fps, Zero-G, Paper Cutout & Smooth Bezier Strokes)
-
+// Shared canvas for the drawing page and the big screen.
 class PhysicsRenderer {
   constructor(canvas) {
     this.canvas = canvas;
@@ -29,16 +28,25 @@ class PhysicsRenderer {
     this.eraserCursor = null; // { x, y, radius } when hovering/dragging brush eraser
     this.time = 0;
 
-    // Deep Space sky stars & shooting stars
-    this.bgStars = Array.from({ length: 135 }, () => ({
-      x: Math.random() * 1600,
-      y: Math.random() * 900,
-      r: 0.7 + Math.random() * 1.8,
-      phase: Math.random() * Math.PI * 2,
-      speed: 0.8 + Math.random() * 2.2,
-      alpha: 0.3 + Math.random() * 0.6
+    this.sky = this._makeChristmasSky();
+    this.snowCrystal = new Path2D();
+    for (let i = 0; i < 6; i++) {
+      const angle = i * Math.PI / 3;
+      const x = Math.cos(angle), y = Math.sin(angle);
+      this.snowCrystal.moveTo(0, 0);
+      this.snowCrystal.lineTo(10 * x, 10 * y);
+      this.snowCrystal.moveTo(8 * x - 2 * y, 8 * y + 2 * x);
+      this.snowCrystal.lineTo(5.5 * x, 5.5 * y);
+      this.snowCrystal.lineTo(8 * x + 2 * y, 8 * y - 2 * x);
+    }
+    const flakeCount = 24;
+    this.snowflakes = Array.from({ length: flakeCount }, (_, i) => ({
+      x: (i + Math.random()) / flakeCount,
+      y: Math.random(),
+      crystal: i % 4 === 1,
+      depth: Math.random(),
+      phase: Math.random() * Math.PI * 2
     }));
-    this.shootingStars = [];
 
     window.addEventListener('resize', () => this.resize());
     if (window.ResizeObserver && canvas.parentElement) {
@@ -195,7 +203,7 @@ class PhysicsRenderer {
       ctx.textAlign = 'center';
       ctx.fillStyle = '#D6DFEF';
       ctx.font = '14px system-ui, sans-serif';
-      ctx.fillText(this.drawingHint || 'วาดในกรอบอวกาศด้านล่าง', this.cssWidth / 2, this.offsetY - 20, this.cssWidth - 16);
+      ctx.fillText(this.drawingHint || 'วาดในกรอบด้านล่าง', this.cssWidth / 2, this.offsetY - 20, this.cssWidth - 16);
       ctx.restore();
     }
     ctx.translate(this.offsetX, this.offsetY);
@@ -204,9 +212,14 @@ class PhysicsRenderer {
     ctx.rect(0, 0, this.worldWidth, this.worldHeight);
     ctx.clip();
 
-    this._drawSpaceBackground(ctx);
-    if (this.live) this.live.begin();
     const drafting = this.creatureDrafts.size > 0 || this.liveStrokes.size > 0;
+    ctx.drawImage(this.sky, 0, 0, this.worldWidth, this.worldHeight);
+    this._drawSnow(ctx);
+    if (drafting && this.isDrawingPage) {
+      ctx.fillStyle = 'rgba(10, 20, 38, 0.5)';
+      ctx.fillRect(0, 0, this.worldWidth, this.worldHeight);
+    }
+    if (this.live) this.live.begin();
     if (this.dancerLayer) this.dancerLayer.classList.toggle('drafting', drafting);
     ctx.save();
     if (drafting) ctx.globalAlpha = 0.25;
@@ -219,111 +232,101 @@ class PhysicsRenderer {
     this._drawBadges(ctx);
     this._drawEraserCursor(ctx);
 
+    if (this.isDrawingPage && (this.offsetY > 4 || this.offsetX > 4)) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(214, 223, 239, 0.32)';
+      ctx.lineWidth = Math.max(1.5, 1.5 / (this.scale || 1));
+      ctx.strokeRect(0, 0, this.worldWidth, this.worldHeight);
+      ctx.restore();
+    }
+
     ctx.restore();
   }
 
-  _drawSpaceBackground(ctx) {
-    const sky = ctx.createLinearGradient(0, 0, 0, this.worldHeight);
-    sky.addColorStop(0, '#0E1525');
-    sky.addColorStop(0.6, '#131D33');
-    sky.addColorStop(1, '#1A2642');
-    ctx.fillStyle = sky;
-    ctx.fillRect(0, 0, this.worldWidth, this.worldHeight);
+  _drawSnow(ctx) {
+    if (!this.scale) return;
+    const t = performance.now() / 1000;
+    // Keep flakes visible on a phone even when the whole stage shrinks to fit.
+    const crystalScale = Math.max(1, 0.55 / this.scale);
+    const dotScale = Math.max(1, 0.48 / this.scale);
+    const margin = 14 * crystalScale;
+    const height = this.worldHeight + 2 * margin;
+    ctx.save();
+    ctx.fillStyle = 'rgba(240, 248, 255, 0.82)';
+    ctx.strokeStyle = 'rgba(225, 242, 255, 0.88)';
+    ctx.lineWidth = 2;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    for (const flake of this.snowflakes) {
+      const x = flake.x * this.worldWidth + 18 * Math.sin(t * 0.8 + flake.phase);
+      const y = (flake.y * height + t * (45 + flake.depth * 35)) % height - margin;
+      if (flake.crystal) {
+        const size = crystalScale * (1 + flake.depth * 0.25);
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.rotate(flake.phase + t * 0.28);
+        ctx.scale(size, size);
+        ctx.stroke(this.snowCrystal);
+        ctx.restore();
+      } else {
+        const radius = (2.5 + flake.depth * 2) * dotScale;
+        ctx.moveTo(x + radius, y);
+        ctx.arc(x, y, radius, 0, Math.PI * 2);
+      }
+    }
+    ctx.fill();
+    ctx.restore();
+  }
 
-    // Soft editorial nebula tints
-    const neb1 = ctx.createRadialGradient(340, 260, 20, 340, 260, 420);
-    neb1.addColorStop(0, 'rgba(96, 165, 250, 0.09)');
-    neb1.addColorStop(1, 'rgba(96, 165, 250, 0)');
-    ctx.fillStyle = neb1;
-    ctx.fillRect(0, 0, this.worldWidth, this.worldHeight);
+  _makeChristmasSky() {
+    // Cache the stationary lights and stars separately from the falling snow.
+    const sky = document.createElement('canvas');
+    sky.width = this.worldWidth;
+    sky.height = this.worldHeight;
+    const ctx = sky.getContext('2d');
+    const night = ctx.createLinearGradient(0, 0, 0, sky.height);
+    night.addColorStop(0, '#0C162A');
+    night.addColorStop(1, '#1A2D48');
+    ctx.fillStyle = night;
+    ctx.fillRect(0, 0, sky.width, sky.height);
 
-    const neb2 = ctx.createRadialGradient(1260, 650, 20, 1260, 650, 440);
-    neb2.addColorStop(0, 'rgba(244, 180, 110, 0.07)');
-    neb2.addColorStop(1, 'rgba(244, 180, 110, 0)');
-    ctx.fillStyle = neb2;
-    ctx.fillRect(0, 0, this.worldWidth, this.worldHeight);
-
-    // Twinkling stars
-    for (const s of this.bgStars) {
-      const tw = 0.55 + 0.45 * Math.sin(this.time * s.speed + s.phase);
-      ctx.fillStyle = `rgba(248, 250, 252, ${s.alpha * tw})`;
+    ctx.fillStyle = 'rgba(222, 237, 255, 0.38)';
+    for (let i = 0; i < 36; i++) {
       ctx.beginPath();
-      ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+      ctx.arc(Math.random() * sky.width, Math.random() * sky.height,
+        0.8 + Math.random() * 1.2, 0, Math.PI * 2);
       ctx.fill();
     }
 
-    // Occasional shooting star
-    if (Math.random() < 0.006 && this.shootingStars.length < 2) {
-      this.shootingStars.push({
-        x: 200 + Math.random() * 1200,
-        y: 40 + Math.random() * 260,
-        vx: 9 + Math.random() * 5,
-        vy: 3.5 + Math.random() * 2.5,
-        life: 1
-      });
-    }
-    for (let i = this.shootingStars.length - 1; i >= 0; i--) {
-      const st = this.shootingStars[i];
-      st.x += st.vx;
-      st.y += st.vy;
-      st.life -= 0.022;
-      if (st.life <= 0) { this.shootingStars.splice(i, 1); continue; }
-      const grad = ctx.createLinearGradient(st.x, st.y, st.x - st.vx * 8, st.y - st.vy * 8);
-      grad.addColorStop(0, `rgba(255, 255, 255, ${st.life * 0.9})`);
-      grad.addColorStop(1, 'rgba(255, 255, 255, 0)');
-      ctx.strokeStyle = grad;
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(st.x, st.y);
-      ctx.lineTo(st.x - st.vx * 8, st.y - st.vy * 8);
-      ctx.stroke();
-    }
-
-    // Ringed Saturn (top-right)
-    ctx.save();
-    ctx.translate(1355, 195);
-    ctx.rotate(-0.24);
-    ctx.strokeStyle = 'rgba(226, 200, 158, 0.35)';
-    ctx.lineWidth = 10;
-    ctx.beginPath();
-    ctx.ellipse(0, 0, 108, 24, 0, Math.PI, Math.PI * 2);
-    ctx.stroke();
-    const satGrad = ctx.createRadialGradient(-18, -18, 8, 0, 0, 56);
-    satGrad.addColorStop(0, '#E9C89B');
-    satGrad.addColorStop(0.7, '#C69463');
-    satGrad.addColorStop(1, '#7C5438');
-    ctx.fillStyle = satGrad;
-    ctx.beginPath();
-    ctx.arc(0, 0, 54, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(241, 221, 186, 0.62)';
-    ctx.beginPath();
-    ctx.ellipse(0, 0, 108, 24, 0, 0, Math.PI);
-    ctx.stroke();
-    ctx.restore();
-
-    // Quiet Moon (bottom-left)
-    ctx.save();
-    ctx.translate(215, 735);
-    const moonGrad = ctx.createRadialGradient(-24, -24, 10, 0, 0, 82);
-    moonGrad.addColorStop(0, '#CBD5E1');
-    moonGrad.addColorStop(0.75, '#64748B');
-    moonGrad.addColorStop(1, '#334155');
-    ctx.fillStyle = moonGrad;
-    ctx.beginPath();
-    ctx.arc(0, 0, 76, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = 'rgba(30, 41, 59, 0.25)';
-    ctx.beginPath();
-    ctx.arc(-20, -14, 14, 0, Math.PI * 2);
-    ctx.arc(22, 16, 18, 0, Math.PI * 2);
-    ctx.arc(-8, 28, 9, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+    // Three shallow garlands keep the middle clear for drawings.
+    const span = sky.width / 3;
+    const colors = ['#FFDB98', '#F98C80', '#FFDB98', '#80CEB1'];
+    ctx.strokeStyle = 'rgba(204, 220, 223, 0.38)';
     ctx.lineWidth = 2;
-    ctx.strokeRect(1, 1, this.worldWidth - 2, this.worldHeight - 2);
+    for (let row = 0; row < 3; row++) {
+      const left = row * span;
+      ctx.beginPath();
+      ctx.moveTo(left, -6);
+      ctx.quadraticCurveTo(left + span / 2, 78, left + span, -6);
+      ctx.stroke();
+      for (let i = 0; i < 8; i++) {
+        const t = (i + 0.5) / 8;
+        const x = left + t * span;
+        const y = -6 + 2 * 84 * t * (1 - t);
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.rotate(0.25 * (1 - 2 * t));
+        ctx.fillStyle = '#87939F';
+        ctx.fillRect(-2.5, 0, 5, 7);
+        ctx.fillStyle = ctx.shadowColor = colors[i % colors.length];
+        ctx.shadowBlur = 16;
+        ctx.beginPath();
+        ctx.ellipse(0, 12, 5.5, 7, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+    return sky;
   }
 
   _getCreatureSprite(b) {

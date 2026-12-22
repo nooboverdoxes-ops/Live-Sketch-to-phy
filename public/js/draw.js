@@ -421,10 +421,12 @@
     if (!rigState || sending || rigState.draggingKey) return;
     e.preventDefault();
     rigCanvas.setPointerCapture(e.pointerId);
+    const rect = rigCanvas.getBoundingClientRect();
     const pt = getRigPointerPos(e);
     const { drawRect, joints } = rigState;
+    const cssRadius = e.pointerType === 'pen' ? 22 : e.pointerType === 'touch' ? 34 : 26;
     let bestKey = null;
-    let bestDist = 26;
+    let bestDist = Math.max(22, cssRadius * (rigCanvas.width / Math.max(160, rect.width)));
     for (const d of handles()) {
       const jx = drawRect.x + joints[d.key][0] * drawRect.w;
       const jy = drawRect.y + joints[d.key][1] * drawRect.h;
@@ -505,17 +507,22 @@
 
   // Pointer drawing state
   let activePointerId = null;
+  let activePointerType = null;
+  let activePointerStart = 0;
   let currentStrokeId = null;
   let strokePoints = [];
   let lastEraseEmit = 0;
 
-  // Lock mobile zoom & scroll on canvas
+  // Lock mobile zoom & scroll on canvas, and re-fit on Split View / keyboard / rotation changes
   document.addEventListener('gesturestart', (e) => e.preventDefault(), { passive: false });
   document.addEventListener('gesturechange', (e) => e.preventDefault(), { passive: false });
   canvas.addEventListener('touchstart', (e) => e.preventDefault(), { passive: false });
   canvas.addEventListener('touchmove', (e) => e.preventDefault(), { passive: false });
   canvas.addEventListener('touchend', (e) => e.preventDefault(), { passive: false });
   window.addEventListener('orientationchange', () => setTimeout(() => renderer.resize(), 180));
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', () => renderer.resize());
+  }
 
   // Nickname modal
   function syncPlayerNameUI() {
@@ -597,14 +604,38 @@
   let grabStart = null;
   const nearGrabStart = e => grabStart && Math.hypot(e.clientX - grabStart.x, e.clientY - grabStart.y) < 9;
 
-  // Pointer & Apple Pencil / Pen Tablet drawing
+  // Pointer & Apple Pencil / Pen Tablet drawing (with palm rejection when Apple Pencil overrides an accidental palm touch)
   canvas.addEventListener('pointerdown', (e) => {
-    if (activePointerId !== null || sending) return;
+    if (sending) return;
+    if (activePointerId !== null) {
+      const palmOverride = e.pointerType === 'pen' && activePointerType === 'touch' &&
+        (e.timeStamp - activePointerStart < 280);
+      if (!palmOverride) return;
+      if (currentStrokeId) {
+        const moved = strokePoints.length > 1
+          ? Math.hypot(strokePoints.at(-1).x - strokePoints[0].x, strokePoints.at(-1).y - strokePoints[0].y)
+          : 0;
+        if (moved > 28) return;
+        renderer.clearLiveStroke(`local:${currentStrokeId}`);
+        currentStrokeId = null;
+        strokePoints = [];
+      } else if (activeEraserStroke) {
+        if (creatureDraftStrokes.at(-1) === activeEraserStroke) creatureDraftStrokes.pop();
+        activeEraserStroke = null;
+        renderer.setCreatureDraft('local', creatureDraftStrokes);
+      } else if (activeTool === 'grab') {
+        grabStart = null;
+        if (socket.connected) socket.emit('grab:end', { tap: false });
+      }
+      activePointerId = null;
+    }
     const pt = renderer.screenToWorld(e.clientX, e.clientY);
     if (!renderer.contains(pt)) return;
     sound.unlock();
     activePointerId = e.pointerId;
-    canvas.setPointerCapture(e.pointerId);
+    activePointerType = e.pointerType;
+    activePointerStart = e.timeStamp;
+    try { canvas.setPointerCapture(e.pointerId); } catch {}
     draftRequest = null;
 
     if (activeTool === 'eraser') {
@@ -677,6 +708,7 @@
   function finishPointer(e) {
     if (e.pointerId !== activePointerId) return;
     activePointerId = null;
+    activePointerType = null;
 
     if (activeTool === 'eraser') {
       activeEraserStroke = null;
