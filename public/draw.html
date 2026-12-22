@@ -14,12 +14,12 @@
     <!-- Top Control Bar -->
     <div class="draw-topbar">
       <div class="hud-group">
-        <span id="connDot" class="status-dot"></span>
+        <span id="connDot" class="status-dot offline"></span>
         <button id="btnPlayerName" class="hud-btn" style="background:var(--surface-muted); border-color:var(--border);" title="เปลี่ยนชื่อเจ้าของผลงาน">
           <svg class="ico" viewBox="0 0 24 24"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
           <span id="playerNameLabel">ใส่ชื่อ</span>
         </button>
-        <span id="playersCountBadge" class="meta-pill">1 คน</span>
+        <span id="playersCountBadge" class="meta-pill">รอเชื่อมต่อ</span>
       </div>
 
       <div class="hud-group">
@@ -98,11 +98,16 @@
             <svg class="ico" viewBox="0 0 24 24"><path d="M18 11V6a2 2 0 0 0-4 0v4"/><path d="M14 10V4a2 2 0 0 0-4 0v6"/><path d="M10 10.5V6a2 2 0 0 0-4 0v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.8-5.9-2.2L3.3 17a2 2 0 0 1 2.8-2.8L8 16"/></svg>
             <span class="t-label">จับลาก</span>
           </button>
-          <button id="btnScanPaper" class="tool-btn" type="button" title="ถ่ายรูปหรืออัปโหลดภาพวาดบนกระดาษ">
+          <button id="btnScanPaper" class="tool-btn" type="button" title="ถ่ายรูปภาพวาดบนกระดาษ">
             <svg class="ico" viewBox="0 0 24 24"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>
-            <span class="t-label">สแกนกระดาษ</span>
+            <span class="t-label">ถ่ายรูป</span>
           </button>
-          <input id="paperFileInput" type="file" accept="image/*" capture="environment" style="display:none;" />
+          <button id="btnChoosePhoto" class="tool-btn" type="button" title="เลือกรูปจากอัลบั้มหรือไฟล์ในเครื่อง">
+            <svg class="ico" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8" cy="8" r="2"/><path d="m3 18 5-5 4 4 5-6 4 5"/></svg>
+            <span class="t-label">เลือกรูป</span>
+          </button>
+          <input id="paperCameraInput" type="file" accept="image/*" capture="environment" hidden />
+          <input id="paperFileInput" type="file" accept="image/*" hidden />
         </div>
       </div>
     </div>
@@ -156,8 +161,8 @@
 
     <!-- Paper Scan Preview Modal -->
     <div id="scanModal" class="victory-overlay">
-      <div class="victory-card" style="width:400px;">
-        <h2>สแกนภาพวาดจากกระดาษ</h2>
+      <div class="victory-card scan-card">
+        <h2>ตรวจภาพวาด</h2>
         <div class="scan-frame">
           <img id="scanPreviewImg" alt="ตัวอย่างหลังตัดพื้นหลัง" />
         </div>

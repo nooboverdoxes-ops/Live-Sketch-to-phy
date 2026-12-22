@@ -654,6 +654,17 @@ svg.ico {
 }
 
 /* ==================== STAGE QR OVERLAY ==================== */
+#qrNetwork {
+  width: 100%;
+  max-width: 235px;
+  margin-top: 8px;
+  padding: 6px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-muted);
+  color: var(--ink);
+  font-size: 12px;
+}
 .stage-qr-card {
   position: absolute;
   bottom: 18px;
@@ -664,7 +675,7 @@ svg.ico {
   padding: 14px;
   text-align: center;
   z-index: 22;
-  width: 188px;
+  width: min(224px, 92vw);
   box-shadow: var(--shadow-md);
   transition: opacity 0.2s, transform 0.2s;
 }
@@ -695,7 +706,7 @@ svg.ico {
   font-size: 11px;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   color: var(--ink-muted);
-  word-break: break-all;
+  overflow-wrap: anywhere;
 }
 
 /* ==================== MODALS (NAME & VICTORY) ==================== */
@@ -806,6 +817,7 @@ svg.ico {
 }
 
 .victory-card { max-height: 96dvh; overflow-y: auto; touch-action: pan-y; }
+.scan-card { width: 400px; }
 .scan-frame {
   display: grid;
   place-items: center;
@@ -937,4 +949,33 @@ svg.ico {
   .rig-studio.editing .rig-preview .rig-frame { flex: 1.5; }
 }
 #rigMessage { text-align: center; min-height: 0; margin: 6px 0; }
+@media (max-height: 640px) {
+  .rig-studio:not(.editing) #motionCanvas { width: min(100%, 28dvh); }
+  .scan-frame, #scanPreviewImg { height: 34dvh; }
+}
+/* Keep the picture next to its controls on a phone held sideways. */
+@media (min-width: 560px) and (max-height: 540px) {
+  .scan-card, .victory-card.rig-studio:not(.editing) {
+    display: grid;
+    width: 780px;
+    max-width: 96vw;
+    grid-template-columns: minmax(0, 1fr) minmax(282px, 1.2fr);
+    column-gap: 14px;
+    align-items: center;
+    padding: 10px 14px;
+  }
+  .scan-card > *, .rig-studio:not(.editing) > * { grid-column: 2; }
+  .scan-card .scan-frame, .rig-studio:not(.editing) .rig-panes {
+    grid-column: 1;
+    grid-row: 1 / span 6;
+    margin: 0;
+    min-width: 0;
+  }
+  .scan-frame, #scanPreviewImg { height: 76dvh; min-width: 0; }
+  .scan-card .victory-actions button { padding: 9px 7px; }
+  .rig-studio:not(.editing) #motionCanvas { width: min(100%, 74dvh); }
+  .rig-studio:not(.editing) #rigSwitchPane { margin: 5px auto; }
+  .rig-studio:not(.editing) .rig-actions { margin-top: 6px; }
+  .rig-studio:not(.editing) .rig-heading h2 { font-size: 18px; }
+}
 #gifProgress { font-size: 13px; text-align: center; color: #075985; }

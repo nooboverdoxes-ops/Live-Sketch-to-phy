@@ -12,7 +12,7 @@
     <!-- Top Floating HUD -->
     <div class="top-hud">
       <div class="hud-group">
-        <span id="connDot" class="status-dot"></span>
+        <span id="connDot" class="status-dot offline"></span>
         <span class="hud-title" id="levelTitle">Live Sketch-to-Physics</span>
       </div>
 
@@ -46,11 +46,13 @@
     <!-- Collapsible QR Code Card -->
     <div id="stageQrCard" class="stage-qr-card">
       <div class="qr-caption">สแกนเพื่อร่วมวาด</div>
-      <img id="stageQrImg" alt="Scan to Draw" src="" />
+      <img id="stageQrImg" alt="QR สำหรับเข้าหน้าวาด" hidden />
       <div id="stageQrUrl" class="qr-sub">...</div>
+      <select id="qrNetwork" aria-label="เครือข่ายสำหรับ QR" hidden></select>
     </div>
   </div>
 
+  <script src="/js/joinQr.js"></script>
   <script src="/socket.io/socket.io.js"></script>
   <script src="/js/sound.js"></script>
   <script src="/js/rig.js"></script>

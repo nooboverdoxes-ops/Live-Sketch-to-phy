@@ -45,6 +45,7 @@ test('mobile draw, tap eraser, disconnect, preview, release, Undo and scan', { t
   const drawing = [...io.sockets.sockets.values()].find(s => s.handshake.auth.session);
   drawing.conn.close();
   await mobile.waitForSelector('#connDot.offline');
+  assert.equal(await mobile.textContent('#playersCountBadge'), 'รอเชื่อมต่อ');
   assert.ok(await mobile.isDisabled('#btnReleaseLive'));
   await mobile.tap('#rigMotions [value=dab]');
   await mobile.tap('#btnReleaseLive');
@@ -102,6 +103,92 @@ test('mobile draw, tap eraser, disconnect, preview, release, Undo and scan', { t
   await mobile.waitForSelector('#scanModal.show', { state: 'detached' });
   assert.equal(physics.bodyMeta.size, 2);
   assert.deepEqual(errors, []);
+});
+
+test('host can change QR on stage and recover when the chosen network disappears', { timeout: 30000 }, async t => {
+  const browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || 'msedge' });
+  t.after(() => browser.close());
+  const adapters = {
+    'Wi-Fi': [{ family: 'IPv4', address: '10.2.3.4' }],
+    'Hotspot': [{ family: 'IPv4', address: '192.168.137.1' }]
+  };
+  const { server, io } = createStudio({ networkInterfaces: () => adapters });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => io.close());
+  const url = 'http://127.0.0.1:'+server.address().port;
+  const context = await browser.newContext();
+  const stage = await context.newPage();
+  const home = await context.newPage();
+  await stage.goto(url+'/stage');
+  await home.goto(url);
+  await stage.waitForSelector('#stageQrUrl:text("192.168.137.1")');
+  const previous = await stage.getAttribute('#stageQrImg', 'src');
+  await stage.selectOption('#qrNetwork', '10.2.3.4');
+  await stage.waitForSelector('#stageQrUrl:text("10.2.3.4")');
+  assert.notEqual(previous, await stage.getAttribute('#stageQrImg', 'src'));
+  await home.waitForSelector('#drawUrlText:text("10.2.3.4")');
+  delete adapters['Wi-Fi'];
+  await stage.waitForSelector('#stageQrUrl:text("192.168.137.1")', { timeout: 12000 });
+  assert.ok(await stage.isHidden('#qrNetwork'));
+  assert.equal(await stage.getAttribute('#stageQrImg', 'src'), previous);
+  delete adapters.Hotspot;
+  await stage.evaluate(() => window.dispatchEvent(new Event('online')));
+  await stage.waitForSelector('#stageQrUrl:text("เปิด Hotspot")');
+  assert.ok(await stage.isHidden('#stageQrImg'));
+});
+
+test('phone camera and album open separate pickers, recover from errors and reuse a photo', { timeout: 30000 }, async t => {
+  const browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || 'msedge' });
+  t.after(() => browser.close());
+  const { server, io, physics } = createStudio();
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => io.close());
+  const page = await browser.newPage({ viewport: { width: 320, height: 568 }, hasTouch: true, isMobile: true });
+  page.setDefaultTimeout(5000);
+  await page.addInitScript(() => {
+    Object.defineProperty(window, 'localStorage', { get() { throw new DOMException('Blocked', 'SecurityError'); } });
+  });
+  await page.goto('http://127.0.0.1:' + server.address().port + '/draw');
+  await page.fill('#nameInput', 'Test');
+  await page.tap('#btnSaveName');
+  assert.equal(await page.textContent('#playerNameLabel'), 'Test');
+  async function pick(button, capture) {
+    const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.tap(button)]);
+    assert.equal(await chooser.element().getAttribute('capture'), capture);
+    assert.equal(await chooser.element().getAttribute('accept'), 'image/*');
+    assert.equal(await chooser.element().inputValue(), '');
+    return chooser;
+  }
+  const camera = await pick('#btnScanPaper', 'environment');
+  await camera.setFiles([]);
+  assert.ok(await page.isHidden('#scanModal'));
+  const bad = await pick('#btnChoosePhoto', null);
+  const dialog = page.waitForEvent('dialog');
+  await bad.setFiles({ name: 'broken.png', mimeType: 'image/png', buffer: Buffer.from('invalid') });
+  const error = await dialog;
+  assert.match(error.message(), /JPG/);
+  await error.dismiss();
+  const photo = { name: 'drawing.png', mimeType: 'image/png', buffer: PNG.sync.write(require('./figure.cjs')(0, true)) };
+  for (const [button, capture] of [['#btnScanPaper', 'environment'], ['#btnChoosePhoto', null]]) {
+    const chooser = await pick(button, capture);
+    await chooser.setFiles(photo);
+    await page.tap('#btnAnimateScan');
+    await page.waitForSelector('#rigModal.show');
+    assert.ok(await page.locator('#btnReleaseLive').evaluate(el => el.getBoundingClientRect().bottom <= innerHeight));
+    await page.tap('#btnCancelRig');
+    await page.tap('#btnCancelScan');
+  }
+  await page.setViewportSize({ width: 568, height: 320 });
+  const again = await pick('#btnChoosePhoto', null);
+  await again.setFiles(photo);
+  await page.tap('#btnAnimateScan');
+  await page.waitForSelector('#rigModal.show');
+  assert.ok(await page.locator('#btnReleaseLive').evaluate(el => el.getBoundingClientRect().bottom <= innerHeight));
+  await page.tap('#btnReleaseLive');
+  await page.waitForSelector('#rigModal.show', { state: 'hidden' });
+  assert.equal(physics.getFullState().bodies[0].live.kind, 'human');
 });
 
 for (const backend of ['webgl', 'canvas']) {

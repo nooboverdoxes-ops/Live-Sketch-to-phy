@@ -30,8 +30,6 @@
   const btnAnimateMeta = document.getElementById('btnAnimateMeta');
   const btnBringToLife = document.getElementById('btnBringToLife');
   const btnClearDraft = document.getElementById('btnClearDraft');
-  const btnScanPaper = document.getElementById('btnScanPaper');
-  const paperFileInput = document.getElementById('paperFileInput');
   const scanModal = document.getElementById('scanModal');
   const scanPreviewImg = document.getElementById('scanPreviewImg');
   const scanThreshold = document.getElementById('scanThreshold');
@@ -500,7 +498,9 @@
   // State
   let activeTool = 'creature';
   let activeColor = '#60A5FA';
-  let playerName = (localStorage.getItem('sketch_player_name') || '').trim().slice(0, 16);
+  let playerName = '';
+  // Some in-app browsers allow drawing but block persistent storage.
+  try { playerName = (localStorage.getItem('sketch_player_name') || '').trim().slice(0, 16); } catch {}
   let creatureDraftStrokes = [];
 
   // Pointer drawing state
@@ -530,7 +530,7 @@
   function closeNameModal(save) {
     if (save) {
       playerName = nameInput.value.trim().slice(0, 16);
-      localStorage.setItem('sketch_player_name', playerName);
+      try { localStorage.setItem('sketch_player_name', playerName); } catch {}
       syncPlayerNameUI();
     }
     nameModal.classList.remove('show');
@@ -552,14 +552,17 @@
     stageMotion.disabled = changing;
     socket.emit('client:profile', { role: 'ipad', name: playerName });
   });
-  socket.on('disconnect', () => {
+  function showOffline() {
     connDot.classList.add('offline');
+    playersCountBadge.textContent = 'รอเชื่อมต่อ';
     stageMotion.disabled = true;
     canGoLive = false;
     if (rigState) updateRig();
-  });
+  }
+  socket.on('disconnect', showOffline);
+  socket.on('connect_error', showOffline);
   socket.on('clients:count', (stats) => {
-    playersCountBadge.textContent = `${Math.max(1, stats.ipads || 1)} คน`;
+    playersCountBadge.textContent = `${stats.ipads} คน`;
   });
   socket.on('world:state', (state) => {
     renderer.setFullState(state);
@@ -832,15 +835,26 @@
     }
   }
 
-  btnScanPaper.addEventListener('click', () => {
-    if (sending || activePointerId !== null) return;
-    sound.unlock();
-    paperFileInput.value = '';
-    paperFileInput.click();
-  });
-  paperFileInput.addEventListener('change', async () => {
-    const file = paperFileInput.files && paperFileInput.files[0];
-    if (!file) return;
+  const photoButtons = [
+    bindPhotoInput('btnScanPaper', 'paperCameraInput'),
+    bindPhotoInput('btnChoosePhoto', 'paperFileInput')
+  ];
+  function bindPhotoInput(buttonId, inputId) {
+    const button = document.getElementById(buttonId);
+    const input = document.getElementById(inputId);
+    button.addEventListener('click', () => {
+      if (sending || activePointerId !== null) return;
+      sound.unlock();
+      input.value = '';
+      input.click();
+    });
+    input.addEventListener('change', () => loadPhoto(input.files[0]));
+    return button;
+  }
+
+  async function loadPhoto(file) {
+    if (!file || sending) return;
+    for (const button of photoButtons) button.disabled = true;
     try {
       await paperScanner.loadFile(file);
       scanOriginal.checked = false;
@@ -849,9 +863,11 @@
       updateScanPreview();
       scanModal.classList.add('show');
     } catch (_) {
-      alert('ไม่สามารถอ่านไฟล์รูปภาพนี้ได้ กรุณาลองใหม่');
+      alert('เปิดรูปนี้ไม่ได้ ลองเลือกรูป JPG หรือ PNG หรือถ่ายรูปใหม่');
+    } finally {
+      for (const button of photoButtons) button.disabled = false;
     }
-  });
+  }
   scanOriginal.addEventListener('change', updateScanPreview);
   scanThreshold.addEventListener('input', updateScanPreview);
   scanSeal.addEventListener('change', updateScanPreview);

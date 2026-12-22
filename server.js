@@ -38,34 +38,28 @@ function resolvePythonExe() {
 
 const PYTHON_EXE = resolvePythonExe();
 
-// Detect best LAN IPv4 address (skip VPN/cloud virtual adapters)
-function getLanIp() {
-  const nets = os.networkInterfaces();
-  const candidates = [];
-  for (const [name, addrs] of Object.entries(nets)) {
-    for (const addr of addrs || []) {
-      if (addr.family === 'IPv4' && !addr.internal) {
-        const lower = name.toLowerCase();
-        const isVirtual =
-          /virtual|vmware|vbox|wsl|docker|hyper-v|cloud|vpn|tailscale|zerotier|radmin|hamachi|wireguard|tun|tap/.test(lower);
-        const isWifi = /wi-fi|wifi|wlan/.test(lower);
-        const isEthernet = /ethernet|lan/.test(lower);
-        const isPrivate192 = addr.address.startsWith('192.168.');
-        candidates.push({ address: addr.address, isVirtual, isWifi, isEthernet, isPrivate192 });
-      }
+const isLoopback = ip => ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(ip);
+
+function lanNetworks(interfaces) {
+  const networks = new Map();
+  for (const [name, addresses] of Object.entries(interfaces)) {
+    for (const { family, internal, address: ip } of addresses || []) {
+      if (family !== 'IPv4' || internal || /^(127\.|169\.254\.|0\.)/.test(ip)) continue;
+      const virtual = /virtual|vmware|vbox|wsl|docker|hyper-v|cloud|vpn|tailscale|zerotier|radmin|hamachi|wireguard|\b(tun|tap)\d*/i.test(name);
+      const wifi = /wi-?fi|wlan/i.test(name);
+      const privateIp = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip);
+      // Windows Internet Connection Sharing commonly uses this gateway.
+      // Keep other interfaces selectable for custom hotspot subnets.
+      const hotspot = ip === '192.168.137.1' && !virtual;
+      const rank = hotspot ? 0 : virtual ? 5 : !privateIp ? 4 : wifi ? 1 : /ethernet/i.test(name) ? 2 : 3;
+      if (!networks.has(ip) || rank < networks.get(ip).rank) networks.set(ip, { ip, name, rank });
     }
   }
-  const best =
-    candidates.find((c) => !c.isVirtual && c.isWifi && c.isPrivate192) ||
-    candidates.find((c) => !c.isVirtual && c.isEthernet && c.isPrivate192) ||
-    candidates.find((c) => !c.isVirtual && c.isPrivate192) ||
-    candidates.find((c) => !c.isVirtual && (c.isWifi || c.isEthernet)) ||
-    candidates.find((c) => !c.isVirtual) ||
-    candidates[0];
-  return best ? best.address : 'localhost';
+  return [...networks.values()].sort((a,b) => a.rank-b.rank).map(({ ip, name }) => ({ ip, name }));
 }
 
-function createStudio({ render: customRender, reconnectMs = 90000, shuffleMs = 8000, previewMs, timeoutMs } = {}) {
+function createStudio({ render: customRender, reconnectMs = 90000, shuffleMs = 8000, previewMs, timeoutMs,
+  networkInterfaces = os.networkInterfaces } = {}) {
   const render = customRender || ((...args) => renderGif(PYTHON_EXE, ...args));
   const app = express();
   const server = http.createServer(app);
@@ -100,8 +94,14 @@ function createStudio({ render: customRender, reconnectMs = 90000, shuffleMs = 8
   }
 
   app.get('/api/info', async (req, res) => {
-    const ip = getLanIp();
+    res.set('Cache-Control', 'no-store');
+    const networks = lanNetworks(networkInterfaces());
+    const local = isLoopback(req.socket.remoteAddress);
+    const requested = local ? req.query.ip : req.socket.localAddress?.replace(/^::ffff:/, '');
+    const ip = (networks.find(n => n.ip === requested) || networks[0])?.ip;
     const port = server.address().port;
+    const info = { port, clients: getClientStats(), networks: local ? networks : undefined };
+    if (!ip) return res.json({ ...info, ip: null, drawUrl: null, stageUrl: null, qrDataUrl: null });
     const drawUrl = `http://${ip}:${port}/draw`;
     const stageUrl = `http://${ip}:${port}/stage`;
     try {
@@ -110,7 +110,7 @@ function createStudio({ render: customRender, reconnectMs = 90000, shuffleMs = 8
         margin: 2,
         color: { dark: '#18181B', light: '#FFFFFF' }
       });
-      res.json({ ip, port, drawUrl, stageUrl, qrDataUrl, clients: getClientStats() });
+      res.json({ ...info, ip, drawUrl, stageUrl, qrDataUrl });
     } catch (_) {
       res.status(500).json({ error: 'Failed to generate QR code' });
     }
@@ -205,7 +205,7 @@ function createStudio({ render: customRender, reconnectMs = 90000, shuffleMs = 8
 
   function canManage(socket) {
     return clientInfo.get(socket.id)?.role === 'stage' &&
-      ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(socket.handshake.address);
+      isLoopback(socket.handshake.address);
   }
 
   function validPoint(p) {
@@ -395,14 +395,14 @@ module.exports = { createStudio };
 if (require.main === module) {
   const { server } = createStudio();
   server.listen(PORT, '0.0.0.0', () => {
-    const ip = getLanIp();
+    const ip = lanNetworks(os.networkInterfaces())[0]?.ip;
     const port = server.address().port;
     console.log('\n======================================================');
     console.log('   Space Sketch Studio (Unified Open House Server)');
     console.log('======================================================');
     console.log(`   Home  : http://localhost:${PORT}`);
     console.log(`   Stage : http://localhost:${PORT}/stage`);
-    console.log(`   Draw  : http://${ip}:${port}/draw`);
+    console.log(ip ? `   Draw  : http://${ip}:${port}/draw` : '   Connect to Wi-Fi or enable a hotspot to share the drawing page.');
     console.log('======================================================\n');
   });
 }

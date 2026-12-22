@@ -48,6 +48,12 @@ module.exports = function sketchSamples() {
   line('M135 119L181 119L189 245L129 245Z',green,4,'#86dabc');
   line('M146 246L144 336L125 335 M169 246L170 340L188 337',dark,19);
   save('close','แขนแนบลำตัว');
+  // Fists lower than the waist, a slim slanted gap, and a shadow at the page edge.
+  page(true); face(144,72,51,dark,null,3);
+  line('M0 0L17 117H0Z',dark,2,dark);
+  line('M140 124V137 M158 121V137 M102 137H202L225 169L236 250H220L208 176L193 158L207 233L221 332H236V348H188L175 241H154L167 356H107V340H124L111 233L105 160L88 184L92 260H74L69 177Z',dark,3);
+  disk(83,261,13,dark,'white',3); disk(228,250,13,dark,'white',3);
+  save('standing','ยืนเอียง มืออยู่ต่ำกว่าเอว');
   page(true); face(165,79,51,pink,null,3);
   line('M137 125L120 222L198 225L188 126L140 125 M134 139L50 204L66 218L130 168 M192 139L260 204L246 218L194 167 M123 223L88 318L113 327L154 228 M171 225L206 325L231 317L198 226',pink,3);
   save('gaps','ปากกาสี เส้นไม่ปิด');

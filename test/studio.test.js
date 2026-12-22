@@ -48,6 +48,49 @@ async function fixture(t, options = {}) {
   return { ...app, connect, url };
 }
 
+test('QR uses a hotspot before school Wi-Fi, accepts only active addresses and handles offline mode', async t => {
+  const ipv4 = address => ({ family: 'IPv4', internal: false, address });
+  const adapters = {
+    'Wi-Fi': [ipv4('10.10.4.18')],
+    'Ethernet': [ipv4('169.254.1.10')],
+    'Local Area Connection* 12': [ipv4('192.168.137.1')]
+  };
+  const { url, server } = await fixture(t, { networkInterfaces: () => adapters });
+  const info = async (ip = '') => (await fetch(url+'/api/info?ip='+encodeURIComponent(ip))).json();
+  const hotspot = await info();
+  assert.equal(hotspot.drawUrl, 'http://192.168.137.1:'+server.address().port+'/draw');
+  assert.equal(hotspot.networks.length, 2);
+  assert.equal((await info('example.com')).ip, hotspot.ip);
+  const wifi = await info('10.10.4.18');
+  assert.equal(wifi.ip, '10.10.4.18');
+  assert.notEqual(hotspot.qrDataUrl, wifi.qrDataUrl);
+  delete adapters['Local Area Connection* 12'];
+  assert.equal((await info(hotspot.ip)).ip, wifi.ip);
+  delete adapters['Wi-Fi'];
+  assert.equal((await info()).qrDataUrl, null);
+});
+
+test('ten concurrent drawers can all publish while the stage keeps the latest eight dancers', async t => {
+  const { url, connect, physics } = await fixture(t);
+  const { s: stage } = await connect('f', 'stage');
+  const users = await Promise.all(Array.from('0123456789', key => connect(key)));
+  const image = require('./figure.cjs')();
+  const imageDataUrl = 'data:image/png;base64,' + PNG.sync.write(image).toString('base64');
+  const { joints } = require('../public/js/rig').analyze(image);
+  const seen = new Set();
+  stage.on('body:added', ({ body }) => seen.add(body.id));
+  const last = event(stage, 'body:added', () => seen.size === users.length);
+  const receipts = await Promise.all(users.map(({ s }) => s.timeout(5000).emitWithAck('character:live', {
+    imageDataUrl, joints, motion: 'jumping', kind: 'human', requestId: 'a'.repeat(32)
+  })));
+  await last;
+  assert.ok(receipts.every(r => r.ok && seen.has(r.id)));
+  assert.equal(physics.bodyMeta.size, 8);
+  const { clients } = await (await fetch(url+'/api/info')).json();
+  assert.equal(clients.ipads, 10);
+  assert.equal(clients.stages, 1);
+});
+
 test('one scale preserves the drawing, edge positions stay inside and invalid coordinates are rejected', () => {
   const world = new PhysicsWorld();
   const { body } = world.addCreature({ strokes });

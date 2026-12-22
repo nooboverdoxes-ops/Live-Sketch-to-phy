@@ -131,12 +131,13 @@ function removeSpecks(mask, w, queue) {
   const h = mask.length / w;
   for (let start = 0; start < mask.length; start++) {
     if (mask[start] !== 1) continue;
-    let count = 1, edge = false;
+    let count = 1, x0 = w, y0 = h, x1 = 0, y1 = 0;
     queue[0] = start;
     mask[start] = 2;
     for (let k = 0; k < count; k++) {
       const p = queue[k], x = p % w, y = Math.floor(p / w);
-      if (!x || !y || x === w - 1 || y === h - 1) edge = true;
+      x0 = Math.min(x0,x); x1 = Math.max(x1,x);
+      y0 = Math.min(y0,y); y1 = Math.max(y1,y);
       for (let row = Math.max(0, y - 1); row <= Math.min(h - 1, y + 1); row++) {
         for (let col = Math.max(0, x - 1); col <= Math.min(w - 1, x + 1); col++) {
           const i = row * w + col;
@@ -146,7 +147,12 @@ function removeSpecks(mask, w, queue) {
         }
       }
     }
-    if (count < area * (edge ? 0.025 : 0.0006)) {
+    // A tilted page can leave a long dark wedge along the camera frame.
+    // Only discard detached strips when most of the drawing is elsewhere.
+    const edge = !x0 || !y0 || x1 === w-1 || y1 === h-1;
+    const strip = ((x1 < w*.17 || x0 > w*.83) && y1-y0 > Math.max(h*.24, 3*(x1-x0))) ||
+      ((y1 < h*.17 || y0 > h*.83) && x1-x0 > Math.max(w*.24, 3*(y1-y0)));
+    if (count < area * (strip ? .16 : edge ? .025 : .0006)) {
       for (let k = 0; k < count; k++) mask[queue[k]] = 0;
     }
   }

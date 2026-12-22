@@ -22,24 +22,19 @@
     if (socket.connected && renderer.contains(point)) socket.emit('character:tap', point);
   });
 
-  // Load QR code info
-  fetch('/api/info')
-    .then((r) => r.json())
-    .then((info) => {
-      document.getElementById('stageQrImg').src = info.qrDataUrl;
-      document.getElementById('stageQrUrl').textContent = info.drawUrl;
-    })
-    .catch(() => {});
-
   // Socket events
   socket.on('connect', () => {
     connDot.classList.remove('offline');
     socket.emit('client:role', 'stage');
   });
 
-  socket.on('disconnect', () => {
+  function showOffline() {
     connDot.classList.add('offline');
-  });
+    ipadBadge.textContent = 'รอเชื่อมต่อ';
+    btnReset.hidden = true;
+  }
+  socket.on('disconnect', showOffline);
+  socket.on('connect_error', showOffline);
 
   socket.on('clients:count', (stats) => {
     if (stats.playerNames && stats.playerNames.length > 0) {

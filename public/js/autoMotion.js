@@ -92,9 +92,111 @@ const AutoMotion = (() => {
     if (!rig.issue(joints)) return joints;
   }
 
+  // With lowered arms the widest row may be the fists, and even a small
+  // lean moves a narrow leg gap away from the centre of the silhouette.
+  // Track actual gaps between substantial runs of ink, including the rows
+  // where hands hang below the waist. Only use this fit with all four limbs.
+  function fitStanding({ data, width, height }, { bounds }) {
+    const { left, right, top, bottom } = bounds;
+    const w = right-left+1, h = bottom-top+1;
+    if (h < 64 || w < .28*h || w > .84*h) return;
+    const cx = (left+right+1)/2;
+    const arms = { r: [], l: [] }, legs = [];
+    const outline = [];
+    let neck, headWidth = 0;
+    for (let y = top; y <= bottom; y++) {
+      const t = (y-top)/h;
+      const runs = [];
+      let start;
+      for (let x = left; x <= right+1; x++) {
+        if (x <= right && data[4*(y*width+x)+3] >= 26) {
+          start ??= x;
+        } else if (start !== undefined) {
+          if (x-start >= w*.045) runs.push({ start, end: x, mid: (start+x)/2 });
+          start = undefined;
+        }
+      }
+      if (!runs.length) continue;
+      const span = runs.at(-1).end - runs[0].start;
+      if (t < .22) headWidth = Math.max(headWidth, span);
+      if (t > .2 && t < .39 && runs.length === 1 && (!neck || span < neck.span)) {
+        neck = { y, span, x: runs[0].mid };
+      }
+      if (t < .4) continue;
+      outline.push({ y, r: runs[0].start, l: runs.at(-1).end });
+      for (let i = 1; i < runs.length; i++) {
+        const a = runs[i-1], b = runs[i];
+        const split = (a.end+b.start)/2;
+        if (t > .55 && Math.abs(split-cx) < w*.16 && a.mid < cx && b.mid > cx &&
+            b.mid-a.mid > w*.15 && b.mid-a.mid < w*.61) {
+          legs.push({ y, split, r: a.mid, l: b.mid, innerR: a.end, innerL: b.start });
+        } else if (t < .79 && split < cx-w*.18 && i === 1) {
+          arms.r.push({ y, split, x: a.mid });
+        } else if (t < .79 && split > cx+w*.18 && i === runs.length-1) {
+          arms.l.push({ y, split, x: b.mid });
+        }
+      }
+    }
+    if (!neck || neck.span > headWidth*.77 || Math.abs(neck.x-cx) > w*.22 ||
+        legs.length < h*.14 || legs.at(-1).y < top+h*.86) return;
+    // Trace up from the feet, ignoring isolated holes higher in the shirt.
+    let first = legs.length-1;
+    while (first && legs[first].y-legs[first-1].y <= h*.025 &&
+           Math.abs(legs[first].split-legs[first-1].split) < w*.08) first--;
+    legs.splice(0, first);
+    const gap = legs[0];
+    if (legs.length < h*.14 || gap.y > top+h*.78) return;
+    const point = (x,y) => [x/width, (y+.5)/height];
+    const nearest = (list, y) => list.reduce((a,b) => Math.abs(a.y-y) < Math.abs(b.y-y) ? a : b);
+    const knee = nearest(legs, gap.y+(bottom-gap.y)*.42);
+    const shin = nearest(legs, gap.y+(bottom-gap.y)*.57);
+    const footY = legs.at(-1).y-h*.035;
+    const chestY = neck.y + (gap.y-neck.y)*.19;
+    const joints = {
+      crown: point(neck.x, top+(neck.y-top)*.42), head: point(neck.x, neck.y),
+      torso: point((neck.x+gap.split)/2, chestY), hip: point(gap.split, gap.y-h*.05)
+    };
+    for (const side of ['r','l']) {
+      const rows = arms[side];
+      if (!rows.length || rows.at(-1).y < gap.y-h*.09) return;
+      // A sticker may close one armpit entirely. If the fist remains
+      // separate, estimate the sleeve width from the other visible arm.
+      if (rows[0].y > top+h*.58 || rows.length < h*.055) {
+        const other = arms[side === 'r' ? 'l' : 'r'];
+        const sleeve = other.filter(p => p.y < top+h*.56).map(p => 2*Math.abs(p.split-p.x));
+        if (sleeve.length < h*.05 || Math.abs(rows.at(-1).y-other.at(-1).y) > h*.09) return;
+        const thickness = sleeve.sort((a,b) => a-b)[Math.floor(sleeve.length/2)];
+        if (thickness > w*.24) return;
+        const offset = side === 'r' ? thickness : -thickness;
+        const start = rows[0];
+        const missing = outline.filter(p => p.y >= top+h*.46 && p.y < start.y);
+        // At hip level the hand can touch the leg. Keep the inside edge
+        // of the fist out of the leg measurement, especially at the hip.
+        const blendStart = gap.y-h*.08;
+        rows.unshift(...missing.map(p => {
+          const t = Math.max(0, (p.y-blendStart)/Math.max(1, start.y-blendStart));
+          const split = (p[side]+offset)*(1-t) + start.split*t;
+          return { y: p.y, split, x: (p[side]+split)/2 };
+        }));
+        if (gap.y < start.y) gap[side] = (start.split + (side === 'r' ? gap.innerR : gap.innerL))/2;
+      }
+      const hand = nearest(rows, rows.at(-1).y-h*.038);
+      const elbow = nearest(rows, (chestY+hand.y)/2);
+      joints[side+'_shoulder'] = point(rows[0].split, chestY);
+      joints[side+'_elbow'] = point(elbow.x, elbow.y);
+      joints[side+'_hand'] = point(hand.x, hand.y);
+      // Extrapolate the shin before a wide shoe pulls its centre outward.
+      const slope = (shin[side]-gap[side]) / Math.max(1,shin.y-gap.y);
+      joints[side+'_hip'] = point(gap[side], gap.y-h*.025);
+      joints[side+'_knee'] = point(knee[side], knee.y);
+      joints[side+'_foot'] = point(gap[side]+slope*(footY-gap.y), footY);
+    }
+    if (!rig.issue(joints)) return { joints, arms, legs };
+  }
+
   // Require a supported spine and two distinct legs before cutting up a
   // human drawing. Check the actual edited joints on the preview and stage.
-  function supportsParts({ data, width, height }, { bounds }, joints) {
+  function supportsParts({ data, width, height }, { bounds }, joints, standing) {
     const { left, right, top, bottom } = bounds;
     const w = right-left+1, h = bottom-top+1;
     if (w < 20 || h < 32 || w > h*1.8 || w < h*.24) return false;
@@ -116,7 +218,8 @@ const AutoMotion = (() => {
       if (y < hip && mid) spine++;
       if (y > hip && y > top + h*.72 && before && after && !mid) legs++;
     }
-    return spine >= (hip-neck)*.72 && legs >= h*.045;
+    const tracked = !!standing && Math.abs(standing.legs[0].split-cx) < w*.12;
+    return spine >= (hip-neck)*.72 && (legs >= h*.045 || tracked);
   }
 
   // Whole-image poses are continuous affine transforms with a positive determinant.
@@ -194,6 +297,6 @@ const AutoMotion = (() => {
     return result;
   }
 
-  return { classify, fitLargeHead, supportsParts, names, whole, quality, choose, attenuate };
+  return { classify, fitLargeHead, fitStanding, supportsParts, names, whole, quality, choose, attenuate };
 })();
 if (typeof module !== 'undefined') module.exports = AutoMotion;

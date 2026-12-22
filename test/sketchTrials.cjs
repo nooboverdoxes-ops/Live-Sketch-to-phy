@@ -55,6 +55,22 @@ async function checkFrames(drawings) {
     }
   }
 
+  // A joint can stay connected while the sleeve folds back on itself.
+  // Check the actual deformed arm mesh in both rendering paths.
+  function checkSleeves(renderer, item) {
+    for (const part of item.layers.filter(p => p.isArmLimb)) {
+      if (!part.shoulder) return 'unbound shoulder';
+      const { indices, glVerts, dxArr, dyArr } = part;
+      const x = i => renderer.gl ? glVerts[4*i] : dxArr[i];
+      const y = i => renderer.gl ? glVerts[4*i+1] : dyArr[i];
+      for (let i = 0; i < indices.length; i += 3) {
+        const a = indices[i], b = indices[i+1], c = indices[i+2];
+        const area = (x(b)-x(a))*(y(c)-y(a)) - (y(b)-y(a))*(x(c)-x(a));
+        if (!(area > 0)) return 'folded sleeve';
+      }
+    }
+  }
+
   // Detect a separated arm even if every pixel stays inside the frame.
   function connectedFraction(data) {
     const queue = new Int32Array(240 * 240);
@@ -106,6 +122,13 @@ async function checkFrames(drawings) {
     const analysis = SketchRig.analyze(pixels);
     const suggested = LiveRenderer.prepareRig(pixels, analysis);
     const { joints } = analysis;
+    if (id === 'standing') {
+      if (suggested !== 'human') failures.push([id, suggested]);
+      if (analysis.bounds.right-analysis.bounds.left > 200) failures.push([id, 'page edge']);
+      for (const side of ['r','l']) {
+        if (joints[side+'_hand'][1] <= joints.hip[1]) failures.push([id, side, 'hand too high']);
+      }
+    }
     if (id === 'bighead' && suggested !== 'human') failures.push([id, suggested]);
     if (id === 'fish' && suggested !== 'water') failures.push([id, suggested]);
     if (id === 'bird' && suggested !== 'air') failures.push([id, suggested]);
@@ -135,7 +158,7 @@ async function checkFrames(drawings) {
         }
       }
     }
-    const checkLimbs = id === 'broad' || id === 'bighead';
+    const checkLimbs = id === 'broad' || id === 'bighead' || id === 'standing';
     renderer.add(id, img, joints, checkLimbs ? 'human' : suggested);
     if (checkLimbs && renderer.items.get(id).mode === 'safe') failures.push([id, 'lost limbs']);
     for (const motion of SketchRig.motions) {
@@ -159,6 +182,13 @@ async function checkFrames(drawings) {
           if (coverage < 1) failures.push([id, motion, k, 'shoulder gap', coverage]);
         }
         if (checkLimbs) {
+          if (id === 'standing') {
+            const problem = checkSleeves(renderer, renderer.items.get(id));
+            if (problem) failures.push([id, motion, k, problem]);
+          }
+          if (renderer.items.get(id).layers?.filter(p => p.limb).length !== 4) {
+            failures.push([id, motion, k, 'missing limb']);
+          }
           const issue = checkThighs(renderer, renderer.items.get(id));
           if (issue) failures.push([id, motion, k, issue]);
           if (connectedFraction(data) < .999) failures.push([id, motion, k, 'separated']);

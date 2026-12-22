@@ -172,8 +172,10 @@ class LiveRenderer {
     const { bounds } = analysis;
     const model = kind === 'human' ? null : PlayMotion.prepare(pixels, bounds);
     let mode = 'safe';
-    if (!model && AutoMotion.supportsParts(pixels, analysis, joints)) {
-      mode = AutoMotion.classify(pixels, analysis) === 'full' ? 'full' : 'parts';
+    const full = !model && AutoMotion.classify(pixels, analysis) === 'full';
+    const standing = !model && !full && AutoMotion.fitStanding(pixels, analysis);
+    if (!model && AutoMotion.supportsParts(pixels, analysis, joints, standing)) {
+      mode = full ? 'full' : 'parts';
     }
     const rest = SketchMotion.bind(joints, width, height);
     const quad = {
@@ -181,7 +183,7 @@ class LiveRenderer {
       indices: new Uint16Array([0,1,2,0,2,3])
     };
     const mesh = mode === 'full' ? this.mesh(rest, width, height, bounds, pixels) : quad;
-    const item = { width, height, source, bounds, rest, mesh, mode, checked: new Map(), quad };
+    const item = { width, height, source, bounds, rest, mesh, mode, standing, checked: new Map(), quad };
     item.kind = kind;
     if (model) {
       const n = PlayMotion.size;
@@ -230,9 +232,14 @@ class LiveRenderer {
   }
 
   static prepareRig(pixels, analysis) {
+    const mode = AutoMotion.classify(pixels, analysis);
+    const standing = mode !== 'full' && AutoMotion.fitStanding(pixels, analysis);
+    if (standing && AutoMotion.supportsParts(pixels, analysis, standing.joints, standing)) {
+      analysis.joints = standing.joints;
+      return 'human';
+    }
     const largeHead = AutoMotion.fitLargeHead(pixels, analysis);
     if (largeHead) analysis.joints = largeHead;
-    const mode = AutoMotion.classify(pixels, analysis);
     if (mode !== 'full') {
       LiveRenderer.alignShoulders(pixels, analysis);
       LiveRenderer.alignLegs(pixels, analysis);
@@ -364,7 +371,7 @@ class LiveRenderer {
   // bending 2-bone limbs) so armpits never eat into the torso and elbows/knees
   // bend continuously without hard cutout steps.
   humanParts(item) {
-    const { width, height, source, rest, bounds } = item;
+    const { width, height, source, rest, bounds, standing } = item;
     const pixels = source.getContext('2d').getImageData(0, 0, width, height);
     const { data } = pixels;
     const h = bounds.bottom - bounds.top + 1;
@@ -400,9 +407,21 @@ class LiveRenderer {
     while (neckR < width - 1 && data[(ny * width + neckR) * 4 + 3] > 25) neckR++;
     const neckHalfW = Math.max(overlap * 1.4, Math.min((neckR - neckL) * .52, w * .22));
 
+    // Bridge gaps in the observed boundary where a sticker joins two limbs.
+    const boundary = rows => {
+      const xs = new Float32Array(height);
+      let i = 0;
+      for (let y = 0; y < height; y++) {
+        while (i+1 < rows.length && rows[i+1].y <= y) i++;
+        const a = rows[i], b = rows[i+1];
+        xs[y] = !b || y <= a.y ? a.split : a.split+(b.split-a.split)*(y-a.y)/(b.y-a.y);
+      }
+      return xs;
+    };
+    const legEdge = standing && boundary(standing.legs);
     // Locate the actual crotch gap between the two legs.
-    let crotchY = splitY;
-    for (let y = Math.round(rest.torso[1] + (hipY - rest.torso[1]) * .5); y <= bounds.bottom; y++) {
+    let crotchY = standing ? standing.legs[0].y : splitY;
+    for (let y = Math.round((rest.torso[1]+hipY)/2); !standing && y <= bounds.bottom; y++) {
       const cx = Math.round(spineX(y));
       if (cx < 0 || cx >= width || data[(y * width + cx) * 4 + 3] >= 26) continue;
       let leftHit = false, rightHit = false;
@@ -419,6 +438,15 @@ class LiveRenderer {
       const shoulder = rest[side + '_shoulder'];
       const elbow = rest[side + '_elbow'];
       const hand = rest[side + '_hand'];
+      if (standing) {
+        const rows = standing.arms[side];
+        const edge = boundary(rows);
+        const end = rows.at(-1).y;
+        // Sample one extra texel along the pinned edge for bilinear filtering.
+        // Never include the other bank of the gap below the shoulder.
+        const arm = (x,y,color) => (x-edge[y])*sign > (y < shoulder[1]+overlap ? -2 : 0) ? color : 0;
+        return { side, sign, hand, arm, edge, end };
+      }
       const solid = (x, y) => x >= 0 && x < width && y >= 0 && y < height &&
         data[4 * (y * width + x) + 3] > 25;
       const edges = [];
@@ -466,7 +494,7 @@ class LiveRenderer {
     const masks = Object.fromEntries(partNames.map(n => [n, new Uint32Array(buffers[n].data.buffer)]));
     const hem = hipSplit - Math.max(2, overlap * .4);
     for (let y = bounds.top; y <= bounds.bottom; y++) {
-      const sx = spineX(y);
+      const sx = legEdge && y >= hipSplit ? legEdge[y] : spineX(y);
       for (let x = bounds.left; x <= bounds.right; x++) {
         const i = y * width + x;
         if (!data[4*i+3]) continue;
@@ -477,9 +505,9 @@ class LiveRenderer {
           if (neck && y >= neckY - overlap * .45) masks.torso[i] = color;
           continue;
         }
-        const { side, sign, wall, hand, arm } = sides[Number(x >= sx)];
-        const outside = (x - wall) * sign > 0;
-        const armBand = y < hem && y > neckY + 1 && (!compact || y < hand[1] + overlap * 2);
+        const { side, sign, wall, hand, arm, edge, end } = sides[Number(x >= sx)];
+        const outside = (x - (edge ? edge[y] : wall)) * sign > 0;
+        const armBand = y > neckY + 1 && (edge ? y <= end : y < hem && (!compact || y < hand[1] + overlap * 2));
         const isArm = armBand && outside;
         if (armBand) masks[side + '_arm'][i] = arm(x,y,color);
         if (!isArm && y <= hipSplit) masks.torso[i] = color;
@@ -493,8 +521,9 @@ class LiveRenderer {
       }
     }
 
-    // Remove any tiny detached edge specks from a limb mask before meshing.
-    const keepMainPiece = imgData => {
+    // A high shoulder can cross the neck cut. Keep those small islands on
+    // the shirt when the head turns, preserving detached hair and details.
+    const cleanMask = (imgData, head = false) => {
       const d = imgData.data, n = width * height;
       const seen = new Uint8Array(n), q = new Int32Array(n);
       let bestStart = -1, bestCount = 0;
@@ -523,8 +552,15 @@ class LiveRenderer {
       }
       for (let ci = 0; ci < components.length; ci++) {
         if (ci === bestStart) continue;
-        for (const p of components[ci]) d[p * 4 + 3] = 0;
+        const piece = components[ci];
+        if (head && (piece.length > overlap*overlap ||
+            !piece.some(p => Math.floor(p/width) === Math.floor(neckY) && masks.torso[p+width]))) continue;
+        for (const p of piece) {
+          if (head) masks.torso[p] = masks.head[p];
+          d[p * 4 + 3] = 0;
+        }
       }
+      if (head) return;
       // Also clear sub-threshold orphan alpha specks.
       for (let i = 0; i < n; i++) if (!seen[i] && d[i * 4 + 3]) d[i * 4 + 3] = 0;
     };
@@ -562,7 +598,7 @@ class LiveRenderer {
     };
 
     const buildLimb = (imgData, rootKey, midKey, tipKey) => {
-      keepMainPiece(imgData);
+      cleanMask(imgData);
       const region = cropMask(imgData);
       if (!region) return null;
       const { canvas, crop, x0, y0, cw, ch } = region;
@@ -578,7 +614,16 @@ class LiveRenderer {
       // Spread the turn over the thigh. A short eased blend can fold the
       // outside edge over itself when the torso leans against the step.
       const hipBlendLength = Math.max(4, jy - hipSplit, la * .85);
-      const step = Math.max(3, Math.round(Math.max(cw, ch) / 14));
+      const sleeve = standing && isArmLimb && standing.arms[rootKey[0]];
+      const side = rootKey[0] === 'r' ? -1 : 1;
+      let shoulder;
+      if (sleeve) {
+        // Measure the sleeve near the elbow, clear of the hand and armpit.
+        const row = sleeve.reduce((a,b) => Math.abs(a.y-jy) < Math.abs(b.y-jy) ? a : b);
+        const radius = Math.max(la*.14, Math.min(la*.32, Math.abs(row.x-row.split)));
+        shoulder = { side, seam: sleeve[0].split-side*1.5, radius, bend: radius*.26, length: radius*1.9 };
+      }
+      const step = Math.max(3, Math.round(Math.max(cw, ch) / (sleeve ? 25 : 14)));
       const cols = Math.max(1, Math.ceil(cw / step));
       const rows = Math.max(1, Math.ceil(ch / step));
       const vCount = (cols + 1) * (rows + 1);
@@ -596,9 +641,16 @@ class LiveRenderer {
           const lx = cw * c / cols, gx = x0 + lx;
           gxArr[vi] = gx;
           gyArr[vi] = gy;
-          // The hem follows the torso. Arms already overlap their sockets.
           const wS = isArmLimb ? 1 : Math.min(1, Math.max(0, (gy - hipSplit) / hipBlendLength));
-          const wE = smoothstep(((gx - jx) * ux + (gy - jy) * uy + R) / (2 * R)) * wS;
+          // The outside of a bent sleeve travels farther than its centre.
+          // Give those vertices more space to turn without folding over.
+          const along = (gx-jx)*ux + (gy-jy)*uy;
+          let wE = smoothstep(.5 + along/(2*R)) * wS;
+          if (shoulder) {
+            const across = Math.abs((gx-jx)*uy - (gy-jy)*ux);
+            // Spread the elbow turn over about 160 degrees around the joint.
+            wE = Math.max(0, Math.min(1, .5 + Math.atan2(along, Math.max(across, R*.5))/2.8));
+          }
           wSArr[vi] = wS;
           wEArr[vi] = wE;
           sxArr[vi] = lx;
@@ -628,7 +680,7 @@ class LiveRenderer {
       const indices = new Uint16Array(quads.length * 6);
       quads.forEach((q, qi) => indices.set([q.a, q.b, q.e, q.a, q.e, q.d], qi * 6));
       const part = {
-        limb: true, canvas, x0, y0, cw, ch, rx0, ry0, jx, jy, isArmLimb, hipSplit,
+        limb: true, canvas, x0, y0, cw, ch, rx0, ry0, jx, jy, isArmLimb, hipSplit, shoulder,
         offsetT: torsoOffset, offsetA: boneOffset(midKey), offsetB: boneOffset(tipKey),
         vCount, gxArr, gyArr, wSArr, wEArr, sxArr, syArr, glVerts,
         dxArr: new Float32Array(vCount), dyArr: new Float32Array(vCount),
@@ -660,6 +712,7 @@ class LiveRenderer {
       return part;
     };
 
+    if (standing) cleanMask(buffers.head, true);
     return [
       buildLimb(buffers.r_leg, 'r_hip', 'r_knee', 'r_foot'),
       buildLimb(buffers.l_leg, 'l_hip', 'l_knee', 'l_foot'),
@@ -684,6 +737,15 @@ class LiveRenderer {
     const sAx = matrices[mA] * rx0 + matrices[mA + 3] * ry0 + matrices[mA + 6];
     const sAy = matrices[mA + 1] * rx0 + matrices[mA + 4] * ry0 + matrices[mA + 7];
     const dsx = sAx - sTx, dsy = sAy - sTy;
+    const socket = part.shoulder;
+    const lift = socket ? -socket.side*dThS : 0;
+    // Limit the angle at the torso so the shoulder retains a positive
+    // width. Distribute the remaining turn along a circular arc.
+    const tilt = Math.min(Math.max(lift*1.12,0),1.32);
+    const co = Math.cos(tilt), si = Math.sin(tilt);
+    const dc = Math.cos(lift), ds = Math.sin(lift);
+    const turn = lift-tilt;
+    const curve = socket && Math.abs(turn) > 1e-5 ? socket.length/turn : 0;
     for (let i = 0; i < vCount; i++) {
       const wS = wSArr[i], wE = wEArr[i];
       let px = gxArr[i], py = gyArr[i];
@@ -693,13 +755,38 @@ class LiveRenderer {
         px = jx + ce * ex - se * ey;
         py = jy + se * ex + ce * ey;
       }
-      const as = thT + wS * dThS, cs = Math.cos(as), ss = Math.sin(as);
       const sx = px - rx0, sy = py - ry0;
-      // The upper leg follows the thigh along its length. Only its width
-      // rotates gradually away from the shirt, keeping the centerline straight.
-      const anchor = part.isArmLimb ? 0 : Math.min(sy, Math.max(0, part.hipSplit - ry0));
-      const fx = sTx + dsx*wS + cs*sx - matrices[mT+1]*anchor - matrices[mA+1]*(sy-anchor);
-      const fy = sTy + dsy*wS + ss*sx + matrices[mT]*anchor + matrices[mA]*(sy-anchor);
+      let fx, fy;
+      if (socket) {
+        // In torso coordinates u runs outwards from the shirt. Above
+        // the armpit, u=0 stays fixed on the torso for every arm angle.
+        const { side, bend, length, radius, seam } = socket;
+        const u = (px-seam)*side, v = bend-sy;
+        // Select the segment in the rest pose. A hand waving back over
+        // the shoulder must not be bent a second time by the shoulder arc.
+        const beyond = gyArr[i] >= jy || -v >= length;
+        const t = beyond ? 1 : Math.max(0, -v/length);
+        const angle = tilt + turn*t;
+        const ca = Math.cos(angle), sa = Math.sin(angle);
+        const tail = beyond ? -v-length : 0;
+        // Integrate the tangent along the arc, then continue straight
+        // towards the elbow. The zero-turn limit is a straight segment.
+        const dx = curve ? curve*(co-ca) : t*length*si;
+        const dy = curve ? curve*(sa-si) : t*length*co;
+        let cap = si*u;
+        if (!beyond && v>0) cap = u>0 ? Math.hypot(v,si*u) : cap+v;
+        const out = (seam-rx0)*side + dx + ds*tail + co*radius + ca*(u-radius);
+        const down = bend + dy + dc*tail - cap + (si-sa)*(u-radius);
+        fx = sTx + matrices[mT]*side*out - matrices[mT+1]*down;
+        fy = sTy + matrices[mT+1]*side*out + matrices[mT]*down;
+      } else {
+        const as = thT + wS * dThS, cs = Math.cos(as), ss = Math.sin(as);
+        // The upper leg follows the thigh along its length. Only its width
+        // rotates gradually away from the shirt, keeping the centerline straight.
+        const anchor = part.isArmLimb ? 0 : Math.min(sy, Math.max(0, part.hipSplit - ry0));
+        fx = sTx + dsx*wS + cs*sx - matrices[mT+1]*anchor - matrices[mA+1]*(sy-anchor);
+        fy = sTy + dsy*wS + ss*sx + matrices[mT]*anchor + matrices[mA]*(sy-anchor);
+      }
       if (outX) {
         outX[i] = xOff + scale * fx;
         outY[i] = yOff + scale * fy;
