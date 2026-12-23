@@ -65,6 +65,20 @@ test('motion change starts at the old pose and reaches the new one without chang
   }
 });
 
+test('the hand keeps turning in the same direction across the 180 degree transition boundary', () => {
+  const rest = motion.bind(rig.analyze(figure()).joints, 280, 320);
+  const elbow = rest.r_elbow, hand = rest.r_hand;
+  const length = Math.hypot(hand[0] - elbow[0], hand[1] - elbow[1]);
+  let last;
+  for (let frame = 0; frame <= 32; frame++) {
+    const elapsed = frame / 100;
+    const { points } = motion.pose(rest, 'jumping', .85 + elapsed, 275, { previous: 'wave_hello', elapsed });
+    const [x, y] = points.r_hand;
+    if (last) assert.ok(Math.hypot(x - last[0], y - last[1]) < length * .5, 'hand jumped at ' + elapsed);
+    last = [x, y];
+  }
+});
+
 test('dance steps keep knees near the leg axis and waving preserves each foot angle', () => {
   const rest = motion.bind(rig.analyze(figure()).joints, 280, 320);
   const angle = (a, b) => Math.atan2(b[0] - a[0], b[1] - a[1]) * 180 / Math.PI;

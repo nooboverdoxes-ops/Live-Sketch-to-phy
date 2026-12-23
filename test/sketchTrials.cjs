@@ -3,37 +3,45 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { once } = require('node:events');
 const { chromium } = require('playwright-core');
+const { PNG } = require('pngjs');
 const { createStudio } = require('../server');
+const skirt = require('./skirt.cjs');
 const samples = require('./sketchSamples.cjs');
 const animals = require('./animalSamples.cjs');
 
 async function checkFrames(drawings) {
-  // A detached edge or a slit through the shoulder can still leave most
-  // pixels connected. Sample a narrow strip along each moving upper arm.
-  function armCoverage(item, motion, time, data, size, x, y, span) {
-    const { rest, bounds } = item;
+  // A slit through the shoulder can still leave the silhouette connected.
+  // Sample in the moving drawing's coordinates using the preview transform.
+  function checkShoulders({ rest, bounds, face }, motion, time, data, collar) {
     const h = bounds.bottom - bounds.top + 1;
-    const scale = span / Math.max(h, bounds.right - bounds.left + 1);
-    const { points } = SketchMotion.pose(rest, motion, time, h);
+    const scale = 161 / Math.max(h, bounds.right - bounds.left + 1);
+    const { points, matrices: m } = SketchMotion.pose(rest, motion, time, h, null, face);
     const cx = (bounds.left + bounds.right) / 2;
     const cy = (bounds.top + bounds.bottom) / 2;
-    let min = 1;
+    function covered(x, y) {
+      const px = Math.floor(120 + scale * (x - cx));
+      const py = Math.floor(127 + scale * (y - cy));
+      return data[4*(py*240 + px)+3] > 125;
+    }
+    if (collar) {
+      // Follow the solid corner of the shirt when the head tilts away.
+      for (let dx = -23; dx <= -15; dx++) for (let dy = -4; dy <= 9; dy++) {
+        const x = rest.head[0] + dx, y = rest.head[1] + dy;
+        if (!covered(m[0]*x + m[3]*y + m[6], m[1]*x + m[4]*y + m[7])) return 'collar gap';
+      }
+      return;
+    }
     for (const side of ['r', 'l']) {
       const [sx, sy] = points[side + '_shoulder'];
       const [ex, ey] = points[side + '_elbow'];
       const dx = ex-sx, dy = ey-sy, length = Math.hypot(dx,dy);
       for (let step = 0; step <= 10; step++) {
-        let covered = 0;
         for (let k = -3; k <= 3; k++) {
           const offset = k*h*.004 / length;
-          const px = Math.floor(x + scale*(sx-cx + step*dx/10 - dy*offset));
-          const py = Math.floor(y + scale*(sy-cy + step*dy/10 + dx*offset));
-          if (data[4*(py*size + px)+3] > 125) covered++;
+          if (!covered(sx + step*dx/10 - dy*offset, sy + step*dy/10 + dx*offset)) return 'shoulder gap';
         }
-        min = Math.min(min, covered/7);
       }
     }
-    return min;
   }
 
   // A folded thigh can still look like one connected silhouette. Check
@@ -103,9 +111,9 @@ async function checkFrames(drawings) {
   const context = copy.getContext('2d', { willReadFrequently: true });
   const failures = [];
   let frames = 0;
-  for (const { id, src } of drawings) {
+  for (const { id, src, collar } of drawings) {
     await scanner.loadFile(await (await fetch(src)).blob());
-    const scan = scanner.process();
+    const scan = collar ? scanner.process(52, false, false, false) : scanner.process();
     if (id === 'blank' || !scan) {
       if (Boolean(scan) !== (id !== 'blank')) failures.push([id, 'wrong blank detection']);
       continue;
@@ -113,15 +121,13 @@ async function checkFrames(drawings) {
     const img = new Image();
     img.src = scan.dataUrl;
     await img.decode();
-    const input = document.createElement('canvas');
-    input.width = img.width;
-    input.height = img.height;
-    const ctx = input.getContext('2d');
-    ctx.drawImage(img, 0, 0);
-    const pixels = ctx.getImageData(0, 0, img.width, img.height);
-    const analysis = SketchRig.analyze(pixels);
-    const suggested = LiveRenderer.prepareRig(pixels, analysis);
+    const drawing = LiveRenderer.prepareImage(img);
+    const { pixels, analysis } = drawing;
+    const suggested = LiveRenderer.prepareRig(drawing);
     const { joints } = analysis;
+    if (collar) for (const [key, [x, y]] of Object.entries(collar)) {
+      joints[key] = [(analysis.bounds.left + x) / img.width, (analysis.bounds.top + y) / img.height];
+    }
     if (id === 'standing') {
       if (suggested !== 'human') failures.push([id, suggested]);
       if (analysis.bounds.right-analysis.bounds.left > 200) failures.push([id, 'page edge']);
@@ -158,13 +164,21 @@ async function checkFrames(drawings) {
         }
       }
     }
-    const checkLimbs = id === 'broad' || id === 'bighead' || id === 'standing';
-    renderer.add(id, img, joints, checkLimbs ? 'human' : suggested);
+    if (id === 'skirt') {
+      // Keep the hands below a manually raised waist. Moving the pelvis
+      // must not truncate the arms or leave stationary copies of the hands.
+      joints.hip[1] = .49;
+      joints.r_hip[1] = joints.l_hip[1] = .53;
+    }
+    const checkLimbs = ['broad', 'bighead', 'standing', 'skirt', 'collar'].includes(id);
+    if (collar) renderer.addPrepared(id, drawing, joints);
+    else renderer.add(id, img, joints, checkLimbs ? 'human' : suggested);
     if (checkLimbs && renderer.items.get(id).mode === 'safe') failures.push([id, 'lost limbs']);
     for (const motion of SketchRig.motions) {
       for (let k = 0; k < 12; k++) {
         renderer.begin();
-        renderer.draw(id, motion, k * SketchMotion.cycle(motion) / 12, 120, 127, 161);
+        const time = k * SketchMotion.cycle(motion) / 12;
+        renderer.draw(id, motion, time, 120, 127, 161);
         context.clearRect(0, 0, 240, 240);
         context.drawImage(canvas, 0, 0);
         const { data } = context.getImageData(0, 0, 240, 240);
@@ -176,10 +190,19 @@ async function checkFrames(drawings) {
           if (j % 240 === 0 || j % 240 === 239 || j < 240 || j >= 239 * 240) edge = true;
         }
         if (!visible || edge) failures.push([id, motion, k, visible ? 'edge' : 'blank']);
-        if (id === 'broad') {
-          const time = k * SketchMotion.cycle(motion)/12;
-          const coverage = armCoverage(renderer.items.get(id), motion, time, data, 240, 120, 127, 161);
-          if (coverage < 1) failures.push([id, motion, k, 'shoulder gap', coverage]);
+        if (id === 'skirt') {
+          let red = 0, green = 0;
+          for (let i = 0; i < data.length; i += 4) {
+            if (data[i + 3] < 128) continue;
+            if (data[i] > 190 && data[i + 1] < 80) red++;
+            if (data[i + 1] > 150 && data[i] < 80 && data[i + 2] < 100) green++;
+          }
+          // Each palm projects to about 150 pixels at this preview scale.
+          if (Math.min(red, green) < 100) failures.push([id, motion, k, 'hidden hand', red, green]);
+        }
+        if (id === 'broad' || collar) {
+          const issue = checkShoulders(renderer.items.get(id), motion, time, data, collar);
+          if (issue) failures.push([id, motion, k, issue]);
         }
         if (checkLimbs) {
           if (id === 'standing') {
@@ -215,6 +238,8 @@ for (const backend of ['webgl', 'canvas']) {
     const page = await browser.newPage();
     await page.goto('http://127.0.0.1:' + server.address().port + '/draw');
     const drawings = [...await page.evaluate(samples), ...await page.evaluate(animals)];
+    drawings.push({ id: 'skirt', src: 'data:image/png;base64,' + PNG.sync.write(skirt()).toString('base64') });
+    drawings.push({ id: 'collar', collar: skirt.collar, src: 'data:image/png;base64,' + PNG.sync.write(skirt(true)).toString('base64') });
     drawings.push(await page.evaluate(() => {
       const canvas = document.createElement('canvas');
       canvas.width = 220;

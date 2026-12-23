@@ -160,8 +160,9 @@ class LiveRenderer {
     return { vertices: vertices.slice(0, extra * 5), indices: indices.slice(0, k), cols, rows };
   }
 
-  add(id, image, joints, kind = 'human') {
-    this.remove(id);
+  // One snapshot per drawing. Its pixels and silhouette stay valid across
+  // joint edits. Each preview rebuilds only the joint-dependent geometry.
+  static prepareImage(image, kind = 'human') {
     const width = image.naturalWidth || image.width, height = image.naturalHeight || image.height;
     const source = document.createElement('canvas');
     source.width = width; source.height = height;
@@ -169,32 +170,49 @@ class LiveRenderer {
     ctx.drawImage(image, 0, 0);
     const pixels = ctx.getImageData(0, 0, width, height);
     const analysis = SketchRig.analyze(pixels);
+    const mode = kind === 'human' && AutoMotion.classify(pixels, analysis);
+    const standing = mode && mode !== 'full' && AutoMotion.fitStanding(pixels, analysis);
+    return { source, pixels, analysis, mode, standing };
+  }
+
+  add(id, image, joints, kind = 'human') {
+    this.addPrepared(id, LiveRenderer.prepareImage(image, kind), joints, kind);
+  }
+
+  addPrepared(id, drawing, joints, kind = 'human') {
+    this.remove(id);
+    const { pixels, analysis, standing } = drawing;
+    const { width, height } = pixels;
     const { bounds } = analysis;
     const model = kind === 'human' ? null : PlayMotion.prepare(pixels, bounds);
     let mode = 'safe';
-    const full = !model && AutoMotion.classify(pixels, analysis) === 'full';
-    const standing = !model && !full && AutoMotion.fitStanding(pixels, analysis);
+    const full = drawing.mode === 'full';
+    const gaps = !model && !standing && AutoMotion.armGaps(pixels, analysis, joints);
     if (!model && AutoMotion.supportsParts(pixels, analysis, joints, standing)) {
-      mode = full ? 'full' : 'parts';
+      // Use one articulated representation for the entire cycle, including
+      // transitions. A continuous mesh bridges gaps between limbs and fabric.
+      mode = full && !(gaps.r && gaps.l) ? 'full' : 'parts';
     }
     const rest = SketchMotion.bind(joints, width, height);
     const quad = {
-      vertices: new Float32Array([0,0,0,0,0, width,0,0,0,0, width,height,0,0,0, 0,height,0,0,0]),
-      indices: new Uint16Array([0,1,2,0,2,3])
+      vertices: new Float32Array([0, 0, 0, 0, 0, width, 0, 0, 0, 0, width, height, 0, 0, 0, 0, height, 0, 0, 0]),
+      indices: new Uint16Array([0, 1, 2, 0, 2, 3])
     };
     const mesh = mode === 'full' ? this.mesh(rest, width, height, bounds, pixels) : quad;
-    const item = { width, height, source, bounds, rest, mesh, mode, standing, checked: new Map(), quad };
-    item.kind = kind;
+    const item = { width, height, source: drawing.source, bounds, rest, mesh, mode, standing, gaps, kind,
+      pixels: mode === 'parts' ? pixels : null, checked: new Map(), quad };
     if (model) {
+      // Animated frames must never overwrite the editor's source image.
+      item.source = document.createElement('canvas');
       const n = PlayMotion.size;
-      source.width = source.height = n;
+      item.source.width = item.source.height = n;
       item.model = model;
-      item.frame = ctx.createImageData(n, n);
+      item.frame = new ImageData(n, n);
       item.output = new Uint32Array(item.frame.data.buffer);
       item.width = item.height = n;
       const pad = (n - PlayMotion.span) / 2;
-      item.bounds = { left: pad, top: pad, right: n-pad-1, bottom: n-pad-1 };
-      quad.vertices.set([0,0,0,0,0, n,0,0,0,0, n,n,0,0,0, 0,n,0,0,0]);
+      item.bounds = { left: pad, top: pad, right: n - pad - 1, bottom: n - pad - 1 };
+      quad.vertices.set([0, 0, 0, 0, 0, n, 0, 0, 0, 0, n, n, 0, 0, 0, 0, n, 0, 0, 0]);
     }
     this.items.set(id, item);
     if (this.gl) this.upload(item);
@@ -231,17 +249,18 @@ class LiveRenderer {
     return texture;
   }
 
-  static prepareRig(pixels, analysis) {
-    const mode = AutoMotion.classify(pixels, analysis);
-    const standing = mode !== 'full' && AutoMotion.fitStanding(pixels, analysis);
+  static prepareRig({ pixels, analysis, mode, standing }) {
     if (standing && AutoMotion.supportsParts(pixels, analysis, standing.joints, standing)) {
       analysis.joints = standing.joints;
       return 'human';
     }
     const largeHead = AutoMotion.fitLargeHead(pixels, analysis);
     if (largeHead) analysis.joints = largeHead;
-    if (mode !== 'full') {
-      LiveRenderer.alignShoulders(pixels, analysis);
+    const gaps = AutoMotion.armGaps(pixels, analysis, analysis.joints);
+    const lowered = !largeHead && AutoMotion.fitLoweredArms(pixels, analysis, gaps);
+    if (lowered) analysis.joints = lowered;
+    if (mode !== 'full' || lowered) {
+      if (!lowered) LiveRenderer.alignShoulders(pixels, analysis);
       LiveRenderer.alignLegs(pixels, analysis);
     }
     if (largeHead && AutoMotion.supportsParts(pixels, analysis, analysis.joints)) return 'human';
@@ -256,44 +275,44 @@ class LiveRenderer {
     const rest = SketchMotion.bind(joints, width, height);
     const center = Math.floor(rest.hip[0]);
     const rows = [];
-    for (let y = Math.ceil(Math.max(rest.r_hip[1],rest.l_hip[1])); y <= bounds.bottom; y++) {
-      const solid = x => data[4*(y*width+x)+3] >= 26;
+    for (let y = Math.ceil(Math.max(rest.r_hip[1], rest.l_hip[1])); y <= bounds.bottom; y++) {
+      const solid = x => data[4 * (y * width + x) + 3] >= 26;
       if (solid(center)) continue;
-      const row = { y: y+.5 };
+      const row = { y: y + .5 };
       for (const side of ['r', 'l']) {
         const sign = side === 'r' ? -1 : 1;
         let x = center;
         while (x >= bounds.left && x <= bounds.right && !solid(x)) x += sign;
         const start = x;
         while (x >= bounds.left && x <= bounds.right && solid(x)) x += sign;
-        if (Math.abs(x-start) >= 2) row[side] = (start+x+1-sign)/2;
+        if (Math.abs(x - start) >= 2) row[side] = (start + x + 1 - sign) / 2;
       }
       if (row.r !== undefined && row.l !== undefined) rows.push(row);
     }
     const adjusted = { ...joints };
-    for (const side of ['r','l']) {
-      const hip = rest[side+'_hip'], foot = rest[side+'_foot'];
+    for (const side of ['r', 'l']) {
+      const hip = rest[side + '_hip'], foot = rest[side + '_foot'];
       const length = foot[1] - hip[1];
       const samples = rows.filter(p => p.y <= foot[1]);
-      if (length < 16 || samples.length < length*.45) return;
+      if (length < 16 || samples.length < length * .45) return;
       // Fit the axis without the shoe. Use the actual midpoint near the
       // knee so a deliberately bent leg keeps its original shape.
-      const shaft = samples.filter(p => p.y < foot[1] - length*.15);
+      const shaft = samples.filter(p => p.y < foot[1] - length * .15);
       if (shaft.length < 6) return;
-      const mean = fn => shaft.reduce((sum,p) => sum + fn(p), 0)/shaft.length;
+      const mean = fn => shaft.reduce((sum, p) => sum + fn(p), 0) / shaft.length;
       const cx = mean(p => p[side]), cy = mean(p => p.y);
-      const slope = mean(p => (p.y-cy)*(p[side]-cx)) / mean(p => (p.y-cy)**2);
+      const slope = mean(p => (p.y - cy) * (p[side] - cx)) / mean(p => (p.y - cy) ** 2);
       if (Math.abs(slope) > 1.2) return;
-      const axis = y => cx + slope*(y-cy);
+      const axis = y => cx + slope * (y - cy);
       // Ignore noisy or discontinuous runs, e.g. two figures side by side.
       if (mean(p => Math.abs(p[side] - axis(p.y))) > length * .07) return;
-      const kneeY = (hip[1]+foot[1])/2;
-      const knee = shaft.reduce((a,b) => Math.abs(a.y-kneeY) < Math.abs(b.y-kneeY) ? a : b);
+      const kneeY = (hip[1] + foot[1]) / 2;
+      const knee = shaft.reduce((a, b) => Math.abs(a.y - kneeY) < Math.abs(b.y - kneeY) ? a : b);
       if (Math.abs(knee.y - kneeY) > length * .12) return;
-      const point = (x,y) => [x/width,y/height];
-      adjusted[side+'_hip'] = point(axis(hip[1]),hip[1]);
-      adjusted[side+'_knee'] = point(knee[side],knee.y);
-      adjusted[side+'_foot'] = point(axis(foot[1]),foot[1]);
+      const point = (x, y) => [x / width, y / height];
+      adjusted[side + '_hip'] = point(axis(hip[1]), hip[1]);
+      adjusted[side + '_knee'] = point(knee[side], knee.y);
+      adjusted[side + '_foot'] = point(axis(foot[1]), foot[1]);
     }
     if (!SketchRig.issue(adjusted)) Object.assign(joints, adjusted);
   }
@@ -316,12 +335,12 @@ class LiveRenderer {
       // with lowered arms are often well inside the shirt.
       const waist = Math.round(rest.hip[1]);
       let edge = Math.floor(center);
-      while (edge > 0 && edge < width-1 && pixels.data[4*(waist*width+edge)+3] > 25) edge += sign;
+      while (edge > 0 && edge < width - 1 && pixels.data[4 * (waist * width + edge) + 3] > 25) edge += sign;
       const reach = (rest[side + '_hand'][0] - center) * sign;
-      const radius = Math.max((shoulder[0] - center) * sign, Math.min(Math.abs(edge-center), reach * .62));
+      const radius = Math.max((shoulder[0] - center) * sign, Math.min(Math.abs(edge - center), reach * .62));
       const hand = rest[side + '_hand'];
       const pivot = shoulder.slice();
-      if (radius > Math.abs(shoulder[0]-center) + overlap) {
+      if (radius > Math.abs(shoulder[0] - center) + overlap) {
         pivot[0] = center + sign * Math.max(overlap, radius - overlap * .45);
         pivot[1] = Math.max(rest.head[1] + overlap * 1.5, pivot[1] - Math.max(0, hand[1] - shoulder[1]) * .6);
       }
@@ -329,398 +348,60 @@ class LiveRenderer {
       let best = Infinity;
       const sx = Math.round(pivot[0]), sy = Math.round(pivot[1]);
       const limit = Math.ceil(h * .08);
-      for (let y = Math.max(Math.ceil(rest.head[1]),sy-limit); y <= Math.min(height-1,sy+limit); y++) {
-        for (let x = Math.max(0,sx-limit); x <= Math.min(width-1,sx+limit); x++) {
-          const d = (x-sx)**2 + (y-sy)**2;
+      for (let y = Math.max(Math.ceil(rest.head[1]), sy - limit); y <= Math.min(height - 1, sy + limit); y++) {
+        for (let x = Math.max(0, sx - limit); x <= Math.min(width - 1, sx + limit); x++) {
+          const d = (x - sx) ** 2 + (y - sy) ** 2;
           if (d >= best) continue;
           const r = Math.round(reachIn);
-          if (x < r || x+r >= width || y < r || y+r >= height) continue;
-          const p = y*width+x;
-          if ([0, r, -r, r*width, -r*width].some(k => pixels.data[4*(p+k)+3] < 128)) continue;
+          if (x < r || x + r >= width || y < r || y + r >= height) continue;
+          const p = y * width + x;
+          if ([0, r, -r, r * width, -r * width].some(k => pixels.data[4 * (p + k) + 3] < 128)) continue;
           pivot[0] = x;
           pivot[1] = y;
           best = d;
         }
       }
       if (!Number.isFinite(best)) continue;
-      adjusted[side + '_shoulder'] = [pivot[0]/width, pivot[1]/height];
+      adjusted[side + '_shoulder'] = [pivot[0] / width, pivot[1] / height];
       const elbow = rest[side + '_elbow'];
-      const mid = elbow.map((v,i) => v + (pivot[i] - shoulder[i]) * .5);
+      const mid = elbow.map((v, i) => v + (pivot[i] - shoulder[i]) * .5);
       // A hand near the outside of a mitten can pull the elbow to the
       // outline. Center it between the two visible edges across the arm.
       const dx = hand[0] - pivot[0], dy = hand[1] - pivot[1];
-      const length = Math.max(1, Math.hypot(dx,dy));
+      const length = Math.max(1, Math.hypot(dx, dy));
       const normal = [-dy / length, dx / length];
       const edgeAt = direction => {
         for (let n = 0; n < limit; n++) {
-          const x = Math.floor(mid[0] + normal[0]*n*direction);
-          const y = Math.floor(mid[1] + normal[1]*n*direction);
-          if (x < 0 || y < 0 || x >= width || y >= height || pixels.data[4*(y*width+x)+3] < 26) return n;
+          const x = Math.floor(mid[0] + normal[0] * n * direction);
+          const y = Math.floor(mid[1] + normal[1] * n * direction);
+          if (x < 0 || y < 0 || x >= width || y >= height || pixels.data[4 * (y * width + x) + 3] < 26) return n;
         }
         return 0; // No distinct edge between the arm and torso.
       };
       const a = edgeAt(-1), b = edgeAt(1);
-      const shift = a && b ? Math.max(-overlap, Math.min(overlap, (b-a)*.5)) : 0;
-      adjusted[side + '_elbow'] = mid.map((v,i) => (v + normal[i]*shift) / (i ? height : width));
+      const shift = a && b ? Math.max(-overlap, Math.min(overlap, (b - a) * .5)) : 0;
+      adjusted[side + '_elbow'] = mid.map((v, i) => (v + normal[i] * shift) / (i ? height : width));
     }
     if (!SketchRig.issue(adjusted)) analysis.joints = adjusted;
   }
 
-  // A broad torso or large head can make a continuous mesh fold when an arm
-  // lifts. Segment into clean anatomical parts (torso, head, and smoothly
-  // bending 2-bone limbs) so armpits never eat into the torso and elbows/knees
-  // bend continuously without hard cutout steps.
   humanParts(item) {
-    const { width, height, source, rest, bounds, standing } = item;
-    const pixels = source.getContext('2d').getImageData(0, 0, width, height);
-    const { data } = pixels;
-    const h = bounds.bottom - bounds.top + 1;
-    const w = bounds.right - bounds.left + 1;
-    const overlap = Math.max(2, h * .022);
-    const smoothstep = t => {
-      const c = Math.max(0, Math.min(1, t));
-      return c * c * (3 - 2 * c);
-    };
-
-    const neckY = rest.head[1];
-    const hipY = rest.hip[1];
-    const splitY = (rest.r_hip[1] + rest.l_hip[1]) / 2;
-    const compact = (neckY - bounds.top) > h * .48;
-
-    const spineX = y => {
-      if (y <= rest.head[1]) return rest.head[0];
-      if (y <= rest.torso[1]) {
-        const t = (y - rest.head[1]) / Math.max(1, rest.torso[1] - rest.head[1]);
-        return rest.head[0] + (rest.torso[0] - rest.head[0]) * t;
-      }
-      if (y <= rest.hip[1]) {
-        const t = (y - rest.torso[1]) / Math.max(1, rest.hip[1] - rest.torso[1]);
-        return rest.torso[0] + (rest.hip[0] - rest.torso[0]) * t;
-      }
-      return rest.hip[0];
-    };
-
-    // Measure neck width so head overlap stays strictly on the neck (never cheeks).
-    let neckL = Math.round(rest.head[0]), neckR = Math.round(rest.head[0]);
-    const ny = Math.max(0, Math.min(height - 1, Math.round(neckY)));
-    while (neckL > 0 && data[(ny * width + neckL) * 4 + 3] > 25) neckL--;
-    while (neckR < width - 1 && data[(ny * width + neckR) * 4 + 3] > 25) neckR++;
-    const neckHalfW = Math.max(overlap * 1.4, Math.min((neckR - neckL) * .52, w * .22));
-
-    // Bridge gaps in the observed boundary where a sticker joins two limbs.
-    const boundary = rows => {
-      const xs = new Float32Array(height);
-      let i = 0;
-      for (let y = 0; y < height; y++) {
-        while (i+1 < rows.length && rows[i+1].y <= y) i++;
-        const a = rows[i], b = rows[i+1];
-        xs[y] = !b || y <= a.y ? a.split : a.split+(b.split-a.split)*(y-a.y)/(b.y-a.y);
-      }
-      return xs;
-    };
-    const legEdge = standing && boundary(standing.legs);
-    // Locate the actual crotch gap between the two legs.
-    let crotchY = standing ? standing.legs[0].y : splitY;
-    for (let y = Math.round((rest.torso[1]+hipY)/2); !standing && y <= bounds.bottom; y++) {
-      const cx = Math.round(spineX(y));
-      if (cx < 0 || cx >= width || data[(y * width + cx) * 4 + 3] >= 26) continue;
-      let leftHit = false, rightHit = false;
-      for (let x = bounds.left; x < cx; x++) if (data[(y * width + x) * 4 + 3] >= 26) { leftHit = true; break; }
-      for (let x = cx + 1; x <= bounds.right; x++) if (data[(y * width + x) * 4 + 3] >= 26) { rightHit = true; break; }
-      if (leftHit && rightHit) { crotchY = y; break; }
-    }
-    const hipSplit = Math.max(rest.torso[1] + overlap, Math.min(crotchY - 1, splitY + overlap));
-
-    // Use the lower torso as the reference for each side, independent of
-    // the arm angle. A sticker border can close the armpit for many rows.
-    const sides = ['r', 'l'].map((side, index) => {
-      const sign = index ? 1 : -1;
-      const shoulder = rest[side + '_shoulder'];
-      const elbow = rest[side + '_elbow'];
-      const hand = rest[side + '_hand'];
-      if (standing) {
-        const rows = standing.arms[side];
-        const edge = boundary(rows);
-        const end = rows.at(-1).y;
-        // Sample one extra texel along the pinned edge for bilinear filtering.
-        // Never include the other bank of the gap below the shoulder.
-        const arm = (x,y,color) => (x-edge[y])*sign > (y < shoulder[1]+overlap ? -2 : 0) ? color : 0;
-        return { side, sign, hand, arm, edge, end };
-      }
-      const solid = (x, y) => x >= 0 && x < width && y >= 0 && y < height &&
-        data[4 * (y * width + x) + 3] > 25;
-      const edges = [];
-      for (let y = Math.round((rest.torso[1] + hipY) / 2); y < hipSplit; y++) {
-        const center = Math.floor(spineX(y));
-        let x = center;
-        while (solid(x, y)) x += sign;
-        if (x !== center && sign * (hand[0] - x) > 0) edges.push(x);
-      }
-      edges.sort((a, b) => a - b);
-      const wall = edges[Math.floor(edges.length / 2)] ?? shoulder[0];
-      // Extend a cross-section from the first clear column of the arm
-      // back under the shirt. Rotate that overlap about the real shoulder.
-      const cutX = Math.round(wall + sign * Math.max(2, overlap*.36));
-      const dx = elbow[0] - shoulder[0], dy = elbow[1] - shoulder[1];
-      const t = Math.abs(dx) > 1 ? Math.min(1, Math.max(0, (cutX-shoulder[0])/dx)) : 0;
-      const cy = Math.round(shoulder[1] + t*dy);
-      let top = cy, bottom = cy;
-      while (top > neckY && solid(cutX, top-1)) top--;
-      while (bottom < hipSplit && solid(cutX, bottom+1)) bottom++;
-      const mid = (top + bottom)/2;
-      const reach = (cutX-shoulder[0])*sign;
-      const slope = (mid - shoulder[1])/Math.max(reach, overlap);
-      const radius = Math.max(overlap, Math.min(h*.045, (bottom-top+1)*.5 / Math.hypot(1,slope)));
-      const arm = (x, y, color) => {
-        const inward = (cutX-x)*sign;
-        if (inward <= 0) return color;
-        if (inward > reach + radius) return 0;
-        if (!solid(cutX, cy) || bottom-top > h*.16 || reach <= 0) {
-          return Math.hypot(x-shoulder[0], y-shoulder[1]) <= radius*1.4 || (x-wall)*sign > 0 ? color : 0;
-        }
-        const row = Math.round(y + inward*slope);
-        if (row < top || row > bottom) return 0;
-        // Round the end perpendicular to the arm, not along the image axes.
-        const rx = (x - shoulder[0]) * sign, ry = y - shoulder[1];
-        if (rx + ry*slope < 0 && rx*rx + ry*ry > radius*radius) return 0;
-        return colors[row*width+cutX];
-      };
-      return { side, sign, wall, hand, arm };
-    });
-
-    const partNames = ['r_leg', 'l_leg', 'r_arm', 'l_arm', 'torso', 'head'];
-    const buffers = Object.fromEntries(partNames.map(n => [n, new ImageData(width, height)]));
-    const colors = new Uint32Array(data.buffer);
-    const masks = Object.fromEntries(partNames.map(n => [n, new Uint32Array(buffers[n].data.buffer)]));
-    const hem = hipSplit - Math.max(2, overlap * .4);
-    for (let y = bounds.top; y <= bounds.bottom; y++) {
-      const sx = legEdge && y >= hipSplit ? legEdge[y] : spineX(y);
-      for (let x = bounds.left; x <= bounds.right; x++) {
-        const i = y * width + x;
-        if (!data[4*i+3]) continue;
-        const color = colors[i];
-        const neck = Math.abs(x - rest.head[0]) <= neckHalfW;
-        if (y <= neckY || (neck && y <= neckY + overlap * .45)) masks.head[i] = color;
-        if (y < neckY) {
-          if (neck && y >= neckY - overlap * .45) masks.torso[i] = color;
-          continue;
-        }
-        const { side, sign, wall, hand, arm, edge, end } = sides[Number(x >= sx)];
-        const outside = (x - (edge ? edge[y] : wall)) * sign > 0;
-        const armBand = y > neckY + 1 && (edge ? y <= end : y < hem && (!compact || y < hand[1] + overlap * 2));
-        const isArm = armBand && outside;
-        if (armBand) masks[side + '_arm'][i] = arm(x,y,color);
-        if (!isArm && y <= hipSplit) masks.torso[i] = color;
-        if (!isArm && y >= hipSplit - overlap * .6) {
-          masks[side + '_leg'][i] = color;
-          // Share only the still-connected strip of fabric above the leg gap.
-          if (y < crotchY && Math.abs(x-sx) < overlap * .4) {
-            masks.r_leg[i] = masks.l_leg[i] = color;
-          }
-        }
-      }
-    }
-
-    // A high shoulder can cross the neck cut. Keep those small islands on
-    // the shirt when the head turns, preserving detached hair and details.
-    const cleanMask = (imgData, head = false) => {
-      const d = imgData.data, n = width * height;
-      const seen = new Uint8Array(n), q = new Int32Array(n);
-      let bestStart = -1, bestCount = 0;
-      const components = [];
-      for (let start = 0; start < n; start++) {
-        if (seen[start] || d[start * 4 + 3] < 26) continue;
-        let count = 1;
-        q[0] = start;
-        seen[start] = 1;
-        for (let k = 0; k < count; k++) {
-          const p = q[k], px = p % width, py = (p - px) / width;
-          for (let dy = -1; dy <= 1; dy++) {
-            const ny2 = py + dy;
-            if (ny2 < 0 || ny2 >= height) continue;
-            for (let dx = -1; dx <= 1; dx++) {
-              const nx2 = px + dx;
-              if (nx2 < 0 || nx2 >= width) continue;
-              const j = ny2 * width + nx2;
-              if (!seen[j] && d[j * 4 + 3] >= 26) { seen[j] = 1; q[count++] = j; }
-            }
-          }
-        }
-        const slice = q.slice(0, count);
-        components.push(slice);
-        if (count > bestCount) { bestCount = count; bestStart = components.length - 1; }
-      }
-      for (let ci = 0; ci < components.length; ci++) {
-        if (ci === bestStart) continue;
-        const piece = components[ci];
-        if (head && (piece.length > overlap*overlap ||
-            !piece.some(p => Math.floor(p/width) === Math.floor(neckY) && masks.torso[p+width]))) continue;
-        for (const p of piece) {
-          if (head) masks.torso[p] = masks.head[p];
-          d[p * 4 + 3] = 0;
-        }
-      }
-      if (head) return;
-      // Also clear sub-threshold orphan alpha specks.
-      for (let i = 0; i < n; i++) if (!seen[i] && d[i * 4 + 3]) d[i * 4 + 3] = 0;
-    };
-
-    const boneOffset = key => SketchRig.bones.findIndex(([, b]) => b === key) * 9;
-    const torsoOffset = boneOffset('torso');
-    const falloff = Math.max(8, h * .045);
+    // A restored WebGL context may need a fresh copy of the source pixels.
+    const pixels = item.pixels ?? item.source.getContext('2d').getImageData(0, 0, item.width, item.height);
+    const { layers, face } = HumanParts.build(item, pixels);
+    item.pixels = null;
+    item.face = face;
     const gl = this.gl;
-
-    const cropMask = imgData => {
-      const d = imgData.data;
-      let x0 = width, y0 = height, x1 = -1, y1 = -1;
-      for (let y = 0; y < height; y++) {
-        for (let x = 0; x < width; x++) {
-          if (d[(y * width + x) * 4 + 3] > 0) {
-            if (x < x0) x0 = x; if (x > x1) x1 = x;
-            if (y < y0) y0 = y; if (y > y1) y1 = y;
-          }
-        }
-      }
-      if (x1 < x0) return null;
-      x0 = Math.max(0, x0 - 1); y0 = Math.max(0, y0 - 1);
-      x1 = Math.min(width - 1, x1 + 1); y1 = Math.min(height - 1, y1 + 1);
-      const cw = x1 - x0 + 1, ch = y1 - y0 + 1;
-      const canvas = document.createElement('canvas');
-      canvas.width = cw; canvas.height = ch;
-      const crop = new ImageData(cw, ch);
-      for (let y = 0; y < ch; y++) {
-        const srcRow = ((y + y0) * width + x0) * 4;
-        crop.data.set(d.subarray(srcRow, srcRow + cw * 4), y * cw * 4);
-      }
-      canvas.getContext('2d').putImageData(crop, 0, 0);
-
-      return { canvas, crop, x0, y0, cw, ch };
-    };
-
-    const buildLimb = (imgData, rootKey, midKey, tipKey) => {
-      cleanMask(imgData);
-      const region = cropMask(imgData);
-      if (!region) return null;
-      const { canvas, crop, x0, y0, cw, ch } = region;
-      const isArmLimb = rootKey.endsWith('_shoulder');
-      const p0 = rest[rootKey], j = rest[midKey], p1 = rest[tipKey];
-      const rx0 = p0[0], ry0 = p0[1], jx = j[0], jy = j[1];
-      const ax = jx - rx0, ay = jy - ry0, la = Math.max(1, Math.hypot(ax, ay));
-      const bx = p1[0] - jx, by = p1[1] - jy, lb = Math.max(1, Math.hypot(bx, by));
-      let ux = ax / la + bx / lb, uy = ay / la + by / lb;
-      const lu = Math.hypot(ux, uy);
-      if (lu < .05) { ux = bx / lb; uy = by / lb; } else { ux /= lu; uy /= lu; }
-      const R = Math.max(falloff, Math.min(la, lb) * .42);
-      // Spread the turn over the thigh. A short eased blend can fold the
-      // outside edge over itself when the torso leans against the step.
-      const hipBlendLength = Math.max(4, jy - hipSplit, la * .85);
-      const sleeve = standing && isArmLimb && standing.arms[rootKey[0]];
-      const side = rootKey[0] === 'r' ? -1 : 1;
-      let shoulder;
-      if (sleeve) {
-        // Measure the sleeve near the elbow, clear of the hand and armpit.
-        const row = sleeve.reduce((a,b) => Math.abs(a.y-jy) < Math.abs(b.y-jy) ? a : b);
-        const radius = Math.max(la*.14, Math.min(la*.32, Math.abs(row.x-row.split)));
-        shoulder = { side, seam: sleeve[0].split-side*1.5, radius, bend: radius*.26, length: radius*1.9 };
-      }
-      const step = Math.max(3, Math.round(Math.max(cw, ch) / (sleeve ? 25 : 14)));
-      const cols = Math.max(1, Math.ceil(cw / step));
-      const rows = Math.max(1, Math.ceil(ch / step));
-      const vCount = (cols + 1) * (rows + 1);
-      const gxArr = new Float32Array(vCount);
-      const gyArr = new Float32Array(vCount);
-      const wSArr = new Float32Array(vCount);
-      const wEArr = new Float32Array(vCount);
-      const sxArr = new Float32Array(vCount);
-      const syArr = new Float32Array(vCount);
-      const glVerts = new Float32Array(vCount * 4);
-      let vi = 0;
-      for (let r = 0; r <= rows; r++) {
-        const ly = ch * r / rows, gy = y0 + ly;
-        for (let c = 0; c <= cols; c++) {
-          const lx = cw * c / cols, gx = x0 + lx;
-          gxArr[vi] = gx;
-          gyArr[vi] = gy;
-          const wS = isArmLimb ? 1 : Math.min(1, Math.max(0, (gy - hipSplit) / hipBlendLength));
-          // The outside of a bent sleeve travels farther than its centre.
-          // Give those vertices more space to turn without folding over.
-          const along = (gx-jx)*ux + (gy-jy)*uy;
-          let wE = smoothstep(.5 + along/(2*R)) * wS;
-          if (shoulder) {
-            const across = Math.abs((gx-jx)*uy - (gy-jy)*ux);
-            // Spread the elbow turn over about 160 degrees around the joint.
-            wE = Math.max(0, Math.min(1, .5 + Math.atan2(along, Math.max(across, R*.5))/2.8));
-          }
-          wSArr[vi] = wS;
-          wEArr[vi] = wE;
-          sxArr[vi] = lx;
-          syArr[vi] = ly;
-          glVerts[vi * 4 + 2] = lx / cw;
-          glVerts[vi * 4 + 3] = ly / ch;
-          vi++;
-        }
-      }
-      const quads = [];
-      for (let r = 0; r < rows; r++) {
-        const qy0 = Math.floor(ch * r / rows), qy1 = Math.min(ch - 1, Math.ceil(ch * (r + 1) / rows));
-        for (let c = 0; c < cols; c++) {
-          const qx0 = Math.floor(cw * c / cols), qx1 = Math.min(cw - 1, Math.ceil(cw * (c + 1) / cols));
-          let occ = false;
-          for (let yy = qy0; yy <= qy1 && !occ; yy++) {
-            for (let xx = qx0; xx <= qx1; xx++) {
-              if (crop.data[(yy * cw + xx) * 4 + 3] > 0) { occ = true; break; }
-            }
-          }
-          if (!occ) continue;
-          const a = r * (cols + 1) + c, b = a + 1, dn = a + cols + 1, e = dn + 1;
-          quads.push({ a, b, e, d: dn, avgW: (wEArr[a] + wEArr[b] + wEArr[dn] + wEArr[e]) * .25 });
-        }
-      }
-      quads.sort((p, q) => p.avgW - q.avgW);
-      const indices = new Uint16Array(quads.length * 6);
-      quads.forEach((q, qi) => indices.set([q.a, q.b, q.e, q.a, q.e, q.d], qi * 6));
-      const part = {
-        limb: true, canvas, x0, y0, cw, ch, rx0, ry0, jx, jy, isArmLimb, hipSplit, shoulder,
-        offsetT: torsoOffset, offsetA: boneOffset(midKey), offsetB: boneOffset(tipKey),
-        vCount, gxArr, gyArr, wSArr, wEArr, sxArr, syArr, glVerts,
-        dxArr: new Float32Array(vCount), dyArr: new Float32Array(vCount),
-        quads, indices
-      };
-      return uploadPart(part);
-    };
-
-    const buildRigid = (imgData, boneKey) => {
-      const region = cropMask(imgData);
-      if (!region) return null;
-      const { canvas, x0, y0, cw, ch } = region;
-      const glVerts = new Float32Array([0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 0, 0, 1]);
-      const indices = new Uint16Array([0, 1, 2, 0, 2, 3]);
-      return uploadPart({ limb: false, canvas, x0, y0, cw, ch, offset: boneOffset(boneKey), glVerts, indices });
-    };
-
-    const uploadPart = part => {
-      const { canvas, glVerts, indices } = part;
-      if (gl) {
-        part.texture = this.createTexture(canvas);
-        part.vbo = gl.createBuffer();
-        gl.bindBuffer(gl.ARRAY_BUFFER, part.vbo);
-        gl.bufferData(gl.ARRAY_BUFFER, glVerts.byteLength, gl.DYNAMIC_DRAW);
-        part.ibo = gl.createBuffer();
-        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, part.ibo);
-        gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STATIC_DRAW);
-      }
-      return part;
-    };
-
-    if (standing) cleanMask(buffers.head, true);
-    return [
-      buildLimb(buffers.r_leg, 'r_hip', 'r_knee', 'r_foot'),
-      buildLimb(buffers.l_leg, 'l_hip', 'l_knee', 'l_foot'),
-      buildLimb(buffers.r_arm, 'r_shoulder', 'r_elbow', 'r_hand'),
-      buildLimb(buffers.l_arm, 'l_shoulder', 'l_elbow', 'l_hand'),
-      buildRigid(buffers.torso, 'torso'),
-      buildRigid(buffers.head, 'crown')
-    ].filter(Boolean);
+    if (gl) for (const part of layers) {
+      part.texture = this.createTexture(part.canvas);
+      part.vbo = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, part.vbo);
+      gl.bufferData(gl.ARRAY_BUFFER, part.glVerts.byteLength, gl.DYNAMIC_DRAW);
+      part.ibo = gl.createBuffer();
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, part.ibo);
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, part.indices, gl.STATIC_DRAW);
+    }
+    return layers;
   }
 
   deformLimb(part, matrices, outX, outY, xOff, yOff, scale) {
@@ -738,14 +419,14 @@ class LiveRenderer {
     const sAy = matrices[mA + 1] * rx0 + matrices[mA + 4] * ry0 + matrices[mA + 7];
     const dsx = sAx - sTx, dsy = sAy - sTy;
     const socket = part.shoulder;
-    const lift = socket ? -socket.side*dThS : 0;
+    const lift = socket ? -socket.side * dThS : 0;
     // Limit the angle at the torso so the shoulder retains a positive
     // width. Distribute the remaining turn along a circular arc.
-    const tilt = Math.min(Math.max(lift*1.12,0),1.32);
+    const tilt = Math.min(Math.max(lift * 1.12, 0), 1.32);
     const co = Math.cos(tilt), si = Math.sin(tilt);
     const dc = Math.cos(lift), ds = Math.sin(lift);
-    const turn = lift-tilt;
-    const curve = socket && Math.abs(turn) > 1e-5 ? socket.length/turn : 0;
+    const turn = lift - tilt;
+    const curve = socket && Math.abs(turn) > 1e-5 ? socket.length / turn : 0;
     for (let i = 0; i < vCount; i++) {
       const wS = wSArr[i], wE = wEArr[i];
       let px = gxArr[i], py = gyArr[i];
@@ -761,31 +442,31 @@ class LiveRenderer {
         // In torso coordinates u runs outwards from the shirt. Above
         // the armpit, u=0 stays fixed on the torso for every arm angle.
         const { side, bend, length, radius, seam } = socket;
-        const u = (px-seam)*side, v = bend-sy;
+        const u = (px - seam) * side, v = bend - sy;
         // Select the segment in the rest pose. A hand waving back over
         // the shoulder must not be bent a second time by the shoulder arc.
         const beyond = gyArr[i] >= jy || -v >= length;
-        const t = beyond ? 1 : Math.max(0, -v/length);
-        const angle = tilt + turn*t;
+        const t = beyond ? 1 : Math.max(0, -v / length);
+        const angle = tilt + turn * t;
         const ca = Math.cos(angle), sa = Math.sin(angle);
-        const tail = beyond ? -v-length : 0;
+        const tail = beyond ? -v - length : 0;
         // Integrate the tangent along the arc, then continue straight
         // towards the elbow. The zero-turn limit is a straight segment.
-        const dx = curve ? curve*(co-ca) : t*length*si;
-        const dy = curve ? curve*(sa-si) : t*length*co;
-        let cap = si*u;
-        if (!beyond && v>0) cap = u>0 ? Math.hypot(v,si*u) : cap+v;
-        const out = (seam-rx0)*side + dx + ds*tail + co*radius + ca*(u-radius);
-        const down = bend + dy + dc*tail - cap + (si-sa)*(u-radius);
-        fx = sTx + matrices[mT]*side*out - matrices[mT+1]*down;
-        fy = sTy + matrices[mT+1]*side*out + matrices[mT]*down;
+        const dx = curve ? curve * (co - ca) : t * length * si;
+        const dy = curve ? curve * (sa - si) : t * length * co;
+        let cap = si * u;
+        if (!beyond && v > 0) cap = u > 0 ? Math.hypot(v, si * u) : cap + v;
+        const out = (seam - rx0) * side + dx + ds * tail + co * radius + ca * (u - radius);
+        const down = bend + dy + dc * tail - cap + (si - sa) * (u - radius);
+        fx = sTx + matrices[mT] * side * out - matrices[mT + 1] * down;
+        fy = sTy + matrices[mT + 1] * side * out + matrices[mT] * down;
       } else {
         const as = thT + wS * dThS, cs = Math.cos(as), ss = Math.sin(as);
         // The upper leg follows the thigh along its length. Only its width
         // rotates gradually away from the shirt, keeping the centerline straight.
         const anchor = part.isArmLimb ? 0 : Math.min(sy, Math.max(0, part.hipSplit - ry0));
-        fx = sTx + dsx*wS + cs*sx - matrices[mT+1]*anchor - matrices[mA+1]*(sy-anchor);
-        fy = sTy + dsy*wS + ss*sx + matrices[mT]*anchor + matrices[mA]*(sy-anchor);
+        fx = sTx + dsx * wS + cs * sx - matrices[mT + 1] * anchor - matrices[mA + 1] * (sy - anchor);
+        fy = sTy + dsy * wS + ss * sx + matrices[mT] * anchor + matrices[mA] * (sy - anchor);
       }
       if (outX) {
         outX[i] = xOff + scale * fx;
@@ -948,7 +629,7 @@ class LiveRenderer {
           gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, item.source);
         }
       }
-      matrices = new Float32Array([1,0,0,0,1,0,0,0,1]);
+      matrices = new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]);
     } else if (whole) {
       matrices = new Float32Array(AutoMotion.whole(bounds, mode, motion, time));
       if (transition) {
@@ -959,7 +640,7 @@ class LiveRenderer {
     } else {
       const blend = transition && AutoMotion.choose(item, transition.previous, SketchMotion) === mode ? transition : null;
       if (mode === 'parts' && !item.layers) item.layers = this.humanParts(item);
-      matrices = SketchMotion.pose(rest, motion, time, h, blend).matrices;
+      matrices = SketchMotion.pose(rest, motion, time, h, blend, item.face).matrices;
       if (mode === 'gentle') AutoMotion.attenuate(matrices, 0.36);
     }
     const scale = size / Math.max(h, bounds.right - bounds.left + 1);

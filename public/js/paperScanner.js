@@ -203,9 +203,15 @@ class PaperScanner {
 
     const { score, corrected } = this.paper;
     const threshold = 8 + (sensitivity - 15) * 0.95;
-    const mask = silhouette(score, w, h, threshold, seal);
+    // A transparent cutout already has a silhouette. Closing nearby fingers
+    // against a skirt before flooding can fill the entire armpit with paper.
+    let transparent = 0;
+    for (let i = 3; i < data.length; i += 4) if (data[i] < 26) transparent++;
+    const cutoutAlpha = transparent > w * h * .05;
+    const mask = cutoutAlpha ? new Uint8Array(w * h) : silhouette(score, w, h, threshold, seal);
     let left = w, top = h, right = -1, bottom = -1;
     for (let i = 0; i < mask.length; i++) {
+      if (cutoutAlpha) mask[i] = data[i * 4 + 3] >= 26;
       if (!mask[i]) continue;
       const x = i % w, y = Math.floor(i / w);
       left = Math.min(left, x); right = Math.max(right, x);
@@ -228,6 +234,16 @@ class PaperScanner {
         if (!mask[i]) continue;
         const p = (y - top + pad) * width + x - left + pad;
         shape[p] = 1;
+        if (cutoutAlpha) {
+          const alpha = data[i * 4 + 3];
+          // Composite partially transparent edges over the sticker too.
+          for (let c = 0; c < 3; c++) {
+            const value = data[i * 4 + c];
+            dst[p * 4 + c] = border ? value + (1 - alpha / 255) * ([246, 243, 235][c] - value) : value;
+          }
+          dst[p * 4 + 3] = border ? 255 : alpha;
+          continue;
+        }
         // Fade faint paper texture gradually without changing the pen colour at the edge.
         const strength = Math.min(1, Math.max(0, score[i] * 2 / threshold - 1));
         for (let c = 0; c < 3; c++) {

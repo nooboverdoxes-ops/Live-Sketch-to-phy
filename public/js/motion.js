@@ -4,7 +4,7 @@ const SketchMotion = (() => {
   const rad = Math.PI / 180;
   const rate = { jesse_dance: 0.86, wave_hello: 0.62, jumping: 0.78, jumping_jacks: 0.85, dab: 0.52, zombie: 0.51 };
 
-  function pose(rest, motion, seconds, height, transition) {
+  function pose(rest, motion, seconds, height, transition, face) {
     const phase = seconds * rate[motion] * Math.PI * 2;
     const swing = Math.sin(phase), beat = Math.cos(phase);
     const open = (1 - beat) / 2;
@@ -85,7 +85,7 @@ const SketchMotion = (() => {
     }
 
     const points = { hip: [rest.hip[0] + dx * height, rest.hip[1] + dy * height] };
-    // Interpolate angles through their shortest arc, keeping each link rigid.
+    // Blend the skeleton before applying any silhouette constraints.
     const previous = transition && pose(rest, transition.previous, seconds, height).points;
     const t = transition ? Math.max(0, Math.min(1, transition.elapsed / 0.32)) : 1;
     const blend = t * t * (3 - 2 * t);
@@ -101,15 +101,57 @@ const SketchMotion = (() => {
       const restAngle = Math.atan2(vy, vx);
       let rotation = angle[b] * rad - (limb ? restAngle : 0);
       if (previous) {
-        const before = Math.atan2(previous[b][1] - previous[a][1], previous[b][0] - previous[a][0]) - restAngle;
-        const delta = rotation - before;
-        rotation = before + blend * Math.atan2(Math.sin(delta), Math.cos(delta));
+        const dx = previous[b][0] - previous[a][0], dy = previous[b][1] - previous[a][1];
+        if (/_(elbow|hand)$/.test(b)) {
+          // Both motions use angles relative to the outward horizontal.
+          // A shortest-arc choice can flip mid-transition at +/-180°.
+          const before = (b[0] === 'r' ? Math.PI - Math.atan2(dy, -dx) : Math.atan2(dy, dx)) - restAngle;
+          rotation = before + blend * (rotation - before);
+        } else {
+          const before = Math.atan2(dy, dx) - restAngle;
+          const delta = rotation - before;
+          rotation = before + blend * Math.atan2(Math.sin(delta), Math.cos(delta));
+        }
       }
       const c = Math.cos(rotation), s = Math.sin(rotation);
       points[b] = [px + c * vx - s * vy, py + s * vx + c * vy];
       matrices.set([c, s, 0, -s, c, 0, px - c * x + s * y, py - s * x - c * y, 1], i * 9);
     });
+    if (face) clearFace(face, points, matrices);
     return { matrices, points };
+  }
+
+  // Keep a raised arm outside the central face. Use the tangent from the
+  // shoulder to the moving head and turn the entire chain as a rigid unit.
+  // The elbow bend, both segment lengths and the shoulder anchor survive.
+  function clearFace({ x, y, radius }, points, matrices) {
+    const offset = key => rig.bones.findIndex(([, b]) => b === key) * 9;
+    const m = offset('crown');
+    const cx = matrices[m] * x + matrices[m + 3] * y + matrices[m + 6];
+    const cy = matrices[m + 1] * x + matrices[m + 4] * y + matrices[m + 7];
+    for (const side of ['r', 'l']) {
+      const sign = side === 'r' ? -1 : 1;
+      const [sx, sy] = points[side + '_shoulder'];
+      if (cy >= sy) continue;
+      const dx = (cx - sx) * sign, dy = cy - sy;
+      const tangent = Math.atan2(dy, dx) + Math.asin(Math.min(1, radius / Math.hypot(dx, dy)));
+      const keys = [side + '_elbow', side + '_hand'];
+      const ray = key => Math.atan2(points[key][1] - sy, sign * (points[key][0] - sx));
+      const turn = sign * Math.max(0, tangent - Math.min(...keys.map(ray)));
+      if (!turn) continue;
+      const c = Math.cos(turn), s = Math.sin(turn);
+      for (const key of keys) {
+        const i = offset(key);
+        const [px, py] = points[key];
+        points[key] = [sx + c * (px - sx) - s * (py - sy), sy + s * (px - sx) + c * (py - sy)];
+        for (const k of [i, i + 3, i + 6]) {
+          const tx = k === i + 6 ? sx : 0, ty = k === i + 6 ? sy : 0;
+          const u = matrices[k] - tx, v = matrices[k + 1] - ty;
+          matrices[k] = tx + c * u - s * v;
+          matrices[k + 1] = ty + s * u + c * v;
+        }
+      }
+    }
   }
 
   function bind(joints, width, height) {

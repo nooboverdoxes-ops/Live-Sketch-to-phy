@@ -226,7 +226,7 @@
   function refreshMesh() {
     if (!rigState || !livePreview) return;
     if (SketchRig.issue(rigState.joints)) return;
-    livePreview.add('preview', rigState.img, rigState.joints, rigState.kind);
+    livePreview.addPrepared('preview', rigState.drawing, rigState.joints, rigState.kind);
   }
 
   function animatePreview() {
@@ -370,13 +370,9 @@
       const dw = img.width * sc;
       const dh = img.height * sc;
       const drawRect = { x: (W - dw) / 2, y: (H - dh) / 2, w: dw, h: dh };
-      const ctx = document.createElement('canvas').getContext('2d');
-      ctx.canvas.width = img.width;
-      ctx.canvas.height = img.height;
-      ctx.drawImage(img, 0, 0);
-      const pixels = ctx.getImageData(0, 0, img.width, img.height);
-      const analysis = SketchRig.analyze(pixels);
-      const suggested = LiveRenderer.prepareRig(pixels, analysis);
+      const drawing = LiveRenderer.prepareImage(img);
+      const { analysis } = drawing;
+      const suggested = LiveRenderer.prepareRig(drawing);
       const kind = lastRig?.imageDataUrl === imageDataUrl ? lastRig.kind : suggested;
       // A dot or a horizontal line can have no usable joint spacing. Keep a
       // valid reference layout so the drawing can still move as one piece.
@@ -391,7 +387,7 @@
       }
       const joints = lastRig?.imageDataUrl === imageDataUrl ? lastRig.joints : JSON.parse(JSON.stringify(analysis.joints));
       lastRig = { imageDataUrl, joints, kind };
-      rigState = { imageDataUrl, motion, kind, fromDraft, img, drawRect, joints, analysis, requestId: randomId(),
+      rigState = { imageDataUrl, motion, kind, fromDraft, img, drawRect, joints, drawing, analysis, requestId: randomId(),
         uncertain: analysis.uncertain, detailed: false, seconds: 0, paused: false, lastFrame: performance.now() };
       rigCard.classList.toggle('editing', !!SketchRig.issue(joints));
       try {

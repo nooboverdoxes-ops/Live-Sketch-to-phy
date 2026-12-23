@@ -92,6 +92,83 @@ const AutoMotion = (() => {
     if (!rig.issue(joints)) return joints;
   }
 
+  // Follow each armpit between the central run and the next substantial
+  // run of ink. A flared shirt and a hand can trade places as the widest
+  // part of the drawing, so a single vertical cut is unreliable here.
+  function armGaps({ width, height, data }, { bounds }, joints) {
+    const h = bounds.bottom - bounds.top + 1;
+    const cx = Math.floor(joints.torso[0] * width);
+    const neck = joints.head[1] * height;
+    const gaps = {};
+    for (const side of ['r', 'l']) {
+      const sign = side === 'r' ? -1 : 1;
+      const [hx, hy] = joints[side + '_hand'];
+      const reach = sign * (hx * width - cx);
+      // The wrist and fingertips can hang below an edited waist. Follow
+      // the hand to its end, independently of the pelvis height.
+      const end = Math.min(bounds.bottom, hy * height + .1 * h);
+      const rows = [];
+      let contact;
+      for (let y = Math.ceil(neck); y <= end; y++) {
+        const solid = x => x >= bounds.left && x <= bounds.right && data[4 * (y * width + x) + 3] >= 26;
+        let x = cx;
+        while (solid(x)) x += sign;
+        let wall = x;
+        // A sticker can join the thumb to the shirt for a few rows. Trace
+        // the shirt edge through this contact instead of following the
+        // sudden jump to the next gap between fingers.
+        const prev = rows.at(-1);
+        if (prev && y > hy * height - .04 * h && sign * (wall - prev.wall) > Math.max(3, h * .012)) {
+          contact ??= rows.length;
+          const first = rows[contact - 1];
+          const earlier = rows[Math.max(0, contact - Math.ceil(h * .03))];
+          const slope = (first.wall - earlier.wall) / Math.max(1, first.y - earlier.y);
+          wall = x = Math.round(first.wall + slope * (y - first.y));
+        } else contact = undefined;
+        if (x === cx || (x - cx) * sign >= reach) continue;
+        while (x >= bounds.left && x <= bounds.right && !solid(x)) x += sign;
+        const inner = x;
+        while (solid(x)) x += sign;
+        const span = Math.abs(x - inner);
+        if (!span || (x - cx) * sign < reach * .45) continue;
+        if (span < Math.max(2, h * .012) && (!prev || y < hy * height)) continue;
+        let outer = x;
+        for (let k = x; k >= bounds.left && k <= bounds.right; k += sign) {
+          if (solid(k)) outer = k;
+        }
+        rows.push({ y, wall, split: (wall + inner) / 2, x: (inner + outer) / 2, width: span });
+      }
+      if (rows.length >= Math.max(4, h * .05)) gaps[side] = rows;
+    }
+    return gaps;
+  }
+
+  // When both arms have already separated above the inferred chest, the
+  // widest row found by the generic rig was at the hands. Fit the shoulders
+  // between neck and armpit, before any manual edits in the joint editor.
+  function fitLoweredArms({ width, height }, { joints }, gaps) {
+    const neck = joints.head[1] * height;
+    const chest = joints.torso[1] * height;
+    const adjusted = { ...joints };
+    const point = (x, y) => [(x + .5) / width, (y + .5) / height];
+    for (const side of ['r', 'l']) {
+      const rows = gaps[side];
+      if (!rows || rows[0].y >= chest || rows[0].y <= neck + 2) return;
+      const root = rows[0];
+      const sy = (neck + root.y) / 2;
+      const sx = root.wall;
+      const nearest = y => rows.reduce((a, b) => Math.abs(a.y - y) < Math.abs(b.y - y) ? a : b);
+      const hand = nearest(joints[side + '_hand'][1] * height);
+      const ey = (sy + hand.y) / 2;
+      const ex = ey >= root.y ? nearest(ey).x : (sx + hand.x) / 2;
+      adjusted[side + '_shoulder'] = point(sx, sy);
+      adjusted[side + '_elbow'] = point(ex, ey);
+      adjusted[side + '_hand'] = point(hand.x, hand.y);
+    }
+    adjusted.torso = adjusted.r_shoulder.map((v, i) => (v + adjusted.l_shoulder[i]) / 2);
+    if (!rig.issue(adjusted)) return adjusted;
+  }
+
   // With lowered arms the widest row may be the fists, and even a small
   // lean moves a narrow leg gap away from the centre of the silhouette.
   // Track actual gaps between substantial runs of ink, including the rows
@@ -297,6 +374,6 @@ const AutoMotion = (() => {
     return result;
   }
 
-  return { classify, fitLargeHead, fitStanding, supportsParts, names, whole, quality, choose, attenuate };
+  return { classify, fitLargeHead, armGaps, fitLoweredArms, fitStanding, supportsParts, names, whole, quality, choose, attenuate };
 })();
 if (typeof module !== 'undefined') module.exports = AutoMotion;
