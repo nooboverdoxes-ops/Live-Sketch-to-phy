@@ -1449,3 +1449,40 @@ svg.ico {
   }
 }
 #gifProgress { font-size: 13px; text-align: center; color: #075985; }
+
+/* Christmas theme for the launcher */
+.launcher-body {
+  --surface: #fffaf2; --surface-muted: #f4e9d9; --bg-canvas: #edf5ed;
+  --border: #c9d9cf; --ink: #173c32; --ink-muted: #4f655b;
+  background: radial-gradient(circle at 12% 18%, rgba(255,255,255,.65) 1px, transparent 2px), radial-gradient(circle at 72% 30%, rgba(255,255,255,.4) 1px, transparent 2px), linear-gradient(155deg, #102942, #153c3b 55%, #0c2b29);
+  background-size: 120px 120px, 180px 180px, auto;
+}
+.launcher-body .launcher-card { position: relative; overflow: hidden; border: 1px solid #d9e4d8; box-shadow: 0 24px 65px rgba(0,0,0,.3); }
+.launcher-body .launcher-card::before { content: ""; position: absolute; top: 0; left: 0; right: 0; height: 8px; background: repeating-linear-gradient(90deg, #b7373d 0 26px, #f0c46b 26px 52px, #2d8261 52px 78px, #f0c46b 78px 104px); }
+.launcher-body .launcher-header { border-color: #d4ded0; }
+.launcher-body .launcher-header::after { content: "✦  MERRY CHRISTMAS  ✦"; display: block; margin-top: 12px; color: #a92735; font-size: 12px; font-weight: 700; letter-spacing: .12em; }
+.launcher-body .badge-pill { background: #e6f0e5; color: #225b40; border-color: #b9d4c2; }
+.launcher-body .badge-pill::before { content: "✦ "; color: #b03d38; }
+.launcher-body .launcher-header h1 { color: #123e33; }
+.launcher-body .role-btn.role-primary { background: linear-gradient(135deg, #a92735, #7d1c2e); border-color: #872230; color: #fff; box-shadow: 0 8px 20px rgba(125,28,46,.19); }
+.launcher-body .role-btn.role-primary:hover { background: linear-gradient(135deg, #bc3440, #902438); }
+.launcher-body .role-btn.role-primary p { color: #fff1e7; }
+.launcher-body .role-btn:not(.role-primary) { background: #e8f3e9; border-color: #bcd9c6; }
+.launcher-body .role-btn:not(.role-primary):hover { background: #d8eddf; border-color: #6b9d7e; }
+.launcher-body .role-icon-box { background: #d2e8d8; color: #21553d; }
+.launcher-body .role-btn.role-primary .role-icon-box { background: rgba(255,255,255,.16); color: #fff; }
+.launcher-body .qr-panel { background: #f1f5e9; border-color: #ccdcca; }
+.launcher-body .role-btn:focus-visible { outline: 3px solid #d5a948; outline-offset: 3px; }
+
+/* Falling snow on the launcher background */
+.launcher-body {
+  background-image: radial-gradient(circle at 12% 18%, rgba(255,255,255,.8) 0 2px, transparent 2.8px), radial-gradient(circle at 72% 30%, rgba(255,255,255,.55) 0 1.5px, transparent 2.5px), linear-gradient(155deg, #102942, #153c3b 55%, #0c2b29);
+  background-size: 150px 150px, 220px 220px, auto;
+  animation: launcher-snow 14s linear infinite;
+}
+@keyframes launcher-snow {
+  0% { background-position: 0 0, 0 0, 0 0; }
+  50% { background-position: 16px 75px, -18px 110px, 0 0; }
+  100% { background-position: 0 150px, 0 220px, 0 0; }
+}
+@media (prefers-reduced-motion: reduce) { .launcher-body { animation: none; } }
