@@ -1,12 +1,11 @@
-# Dependencies & environments
+# Dependencies & environment
 node_modules/
+.env
+.DS_Store
+
+# Local files left by older installations
 __pycache__/
 *.pyc
-.env
-
-# Generated Open House GIFs & temp files
-public/generated/*.gif
-public/generated/*.png
-
-# Nested third-party repo (clone separately via README instructions)
-AnimatedDrawings/
+/AnimatedDrawings/
+/public/generated/*.gif
+/public/generated/*.png

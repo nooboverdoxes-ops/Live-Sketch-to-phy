@@ -1,6 +1,5 @@
-// Unified Live Sketch-to-Space Server (Express + Socket.io + Matter.js + Meta AnimatedDrawings)
+// Unified Live Sketch-to-Physics Server (Express + Socket.io + Matter.js)
 const path = require('path');
-const fs = require('fs');
 const os = require('os');
 const http = require('http');
 const { RenderQueue, renderGif, validPng } = require('./renderQueue');
@@ -12,31 +11,6 @@ const { PhysicsWorld, WORLD_WIDTH, WORLD_HEIGHT } = require('./physics/world');
 const PlayMotion = require('./public/js/playMotion');
 const SketchRig = require('./public/js/rig');
 const PORT = process.env.PORT || 3000;
-
-
-// Auto-detect Python inside Conda/Miniconda/Anaconda on ANY Windows/Mac/Linux machine
-function resolvePythonExe() {
-  if (process.env.ANIMATED_DRAWINGS_PYTHON && fs.existsSync(process.env.ANIMATED_DRAWINGS_PYTHON)) {
-    return process.env.ANIMATED_DRAWINGS_PYTHON;
-  }
-  const home = os.homedir();
-  const candidates = [
-    path.join(home, 'miniconda3', 'envs', 'animated_drawings', 'python.exe'),
-    path.join(home, 'anaconda3', 'envs', 'animated_drawings', 'python.exe'),
-    path.join(home, 'Miniconda3', 'envs', 'animated_drawings', 'python.exe'),
-    path.join(home, 'Anaconda3', 'envs', 'animated_drawings', 'python.exe'),
-    'C:\\ProgramData\\miniconda3\\envs\\animated_drawings\\python.exe',
-    'C:\\ProgramData\\anaconda3\\envs\\animated_drawings\\python.exe',
-    path.join(home, 'miniconda3', 'envs', 'animated_drawings', 'bin', 'python'),
-    path.join(home, 'anaconda3', 'envs', 'animated_drawings', 'bin', 'python')
-  ];
-  for (const p of candidates) {
-    if (fs.existsSync(p)) return p;
-  }
-  return 'python';
-}
-
-const PYTHON_EXE = resolvePythonExe();
 
 const isLoopback = ip => ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(ip);
 
@@ -60,7 +34,7 @@ function lanNetworks(interfaces) {
 
 function createStudio({ render: customRender, reconnectMs = 90000, shuffleMs = 8000, previewMs, timeoutMs,
   networkInterfaces = os.networkInterfaces } = {}) {
-  const render = customRender || ((...args) => renderGif(PYTHON_EXE, ...args));
+  const render = customRender || renderGif;
   const app = express();
   const server = http.createServer(app);
   const io = new Server(server, {
@@ -301,9 +275,6 @@ function createStudio({ render: customRender, reconnectMs = 90000, shuffleMs = 8
     });
 
     socket.on('character:animate', payload => {
-      if ((!payload?.kind || payload.kind === 'human') && !fs.existsSync(path.join(__dirname, 'AnimatedDrawings')) && !customRender) {
-        return socket.emit('character:state', { status: 'error', message: 'กรุณารัน setup.ps1 บนเครื่องที่เปิดจอใหญ่' });
-      }
       if (queue.jobs.get(owner)?.targetId) {
         return socket.emit('character:state', { status: 'error', message: 'รอเปลี่ยนท่า GIF บนจอให้เสร็จก่อน' });
       }

@@ -25,6 +25,20 @@ test('mobile draw, tap eraser, disconnect, preview, release, Undo and scan', { t
   await mobile.goto(url + '/draw');
   await mobile.tap('#btnSkipName');
   await stage.waitForSelector('#ipadBadge:text("1 คน")');
+  // The empty canvas should show falling snow between frames, without a reload.
+  for (const page of [stage, mobile]) {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const moved = await page.locator('#physicsCanvas').evaluate(async canvas => {
+      const ctx = canvas.getContext('2d');
+      const snapshot = () => ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+      const before = snapshot();
+      await new Promise(resolve => setTimeout(resolve, 400));
+      const after = snapshot();
+      return before.some((v, i) => Math.abs(v - after[i]) > 40);
+    });
+    assert.ok(moved, 'snow should move on ' + page.url());
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+  }
   assert.equal(await mobile.locator('#btnClear').count(), 0);
   const box = await mobile.locator('#physicsCanvas').boundingBox();
   const y = Math.round(box.y + box.height / 2);

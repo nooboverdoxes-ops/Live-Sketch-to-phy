@@ -275,7 +275,7 @@ test('ten concurrent drawers get FIFO progress, cancelling a queued entry update
   assert.equal(queue.images.size + queue.jobs.size + work.length, 0);
 });
 
-test('live release validates, skips Python, deduplicates retries and syncs to a new stage', async t => {
+test('live release validates, skips the render queue, deduplicates retries and syncs to a new stage', async t => {
   const image = require('./figure.cjs')();
   const { joints } = require('../public/js/rig').analyze(image);
   const { connect, queue, physics } = await fixture(t);
@@ -413,13 +413,19 @@ test('stage tap bounces a creature and a normal drag release does not', async t 
   assert.equal(physics.activeGrabs.size, 0);
 });
 
-test('legacy water GIF can still render and change pose through the server', async t => {
+for (const kind of ['human', 'water']) {
+  test(`legacy ${kind} GIF can render and change pose with the Node worker`, async t => {
+    await checkGifMotion(t, kind);
+  });
+}
+
+async function checkGifMotion(t, kind) {
   const { connect, url } = await fixture(t, { render: undefined });
   const { s } = await connect('a');
   const image = require('./figure.cjs')();
   s.emit('character:animate', {
     imageDataUrl: 'data:image/png;base64,' + PNG.sync.write(image).toString('base64'),
-    motion: 'jumping', kind: 'water'
+    motion: 'jumping', kind
   });
   const preview = await state(s, 'preview');
   const gif = Buffer.from(await (await fetch(url + preview.gifUrl)).arrayBuffer());
@@ -429,5 +435,9 @@ test('legacy water GIF can still render and change pose through the server', asy
   const { bodyId: id } = await state(s, 'released');
   const change = event(s, 'character:motion');
   assert.ok((await s.timeout(1000).emitWithAck('character:motion', { id, motion: 'wave_hello' })).ok);
-  assert.notEqual((await change).gifUrl, preview.gifUrl);
-});
+  const next = await change;
+  assert.notEqual(next.gifUrl, preview.gifUrl);
+  const updated = Buffer.from(await (await fetch(url + next.gifUrl)).arrayBuffer());
+  assert.equal(updated.toString('ascii', 0, 3), 'GIF');
+  assert.notDeepEqual(updated, gif);
+}

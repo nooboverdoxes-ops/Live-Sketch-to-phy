@@ -1,9 +1,5 @@
-const fs = require('node:fs/promises');
-const path = require('node:path');
-const os = require('node:os');
 const PlayMotion = require('./public/js/playMotion');
 const playGif = require('./playGif');
-const { spawn } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 
 const { motions: MOTIONS, simple: JOINTS } = require('./public/js/rig');
@@ -23,44 +19,9 @@ function validJob({ imageDataUrl, motion, joints, kind = 'human' }) {
       joints[key].every(v => Number.isFinite(v) && v >= 0 && v <= 1))));
 }
 
-// Only the worker touches disk. Keep published GIFs in memory for the lifetime of their body.
-async function renderGif(python, job, onProgress, signal) {
-  if (job.kind && job.kind !== 'human') return playGif(job, onProgress, signal);
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'sketch-render-'));
-  const input = path.join(dir, 'input.png');
-  const output = path.join(dir, 'output.gif');
-  try {
-    await fs.writeFile(input, Buffer.from(job.imageDataUrl.slice(22), 'base64'));
-    const args = [path.join(__dirname, 'animate_bridge.py'), '--input', input, '--output', output, '--motion', job.motion];
-    if (job.joints) args.push('--joints', JSON.stringify(job.joints));
-    signal.throwIfAborted();
-    await new Promise((resolve, reject) => {
-      const child = spawn(python, args, {
-        cwd: __dirname, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'],
-        // Python's own temporary skeleton files are cleaned even on timeout/cancel.
-        env: { ...process.env, TEMP: dir, TMP: dir, TMPDIR: dir }
-      });
-      let log = '';
-      const stop = () => child.kill('SIGKILL');
-      signal.addEventListener('abort', stop, { once: true });
-      child.stderr.on('data', chunk => {
-        log = (log + chunk).slice(-1024);
-        const progress = chunk.toString().match(/(\d{1,3})%\|/);
-        if (progress) onProgress(Math.min(99, Number(progress[1])));
-      });
-      child.once('error', reject);
-      child.once('close', code => {
-        signal.removeEventListener('abort', stop);
-        if (code === 0) resolve();
-        else reject(new Error(log || 'Render failed'));
-      });
-    });
-    const bytes = await fs.readFile(output);
-    if (bytes.toString('ascii', 0, 3) !== 'GIF') throw new Error('Invalid GIF');
-    return bytes;
-  } finally {
-    await fs.rm(dir, { recursive: true, force: true, maxRetries: 3 });
-  }
+// Keep published GIFs in memory for the lifetime of their body.
+function renderGif(job, onProgress, signal) {
+  return playGif(job, onProgress, signal);
 }
 
 class RenderQueue {
@@ -123,7 +84,7 @@ class RenderQueue {
       this.notify(owner, this.status(owner));
     } catch (err) {
       if (this.jobs.get(owner) !== job) return;
-      if (!job.controller.signal.aborted) console.error('[AnimatedDrawings]', err.message);
+      if (!job.controller.signal.aborted) console.error('[RenderQueue]', err.message);
       this.cancel(owner, job.controller.signal.aborted ? 'สร้างอนิเมชันนานเกินไป กรุณาลองอีกครั้ง' :
         'สร้างอนิเมชันไม่สำเร็จ ลองตรวจตำแหน่งข้อต่อ หรือแจ้งผู้ดูแลตรวจการติดตั้ง');
     } finally {

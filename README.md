@@ -35,6 +35,5 @@
 - `npm run dev` เริ่มเซิร์ฟเวอร์ใหม่อัตโนมัติเมื่อแก้โค้ดฝั่งเซิร์ฟเวอร์
 - `npm test` ตรวจข้อต่อ ฟิสิกส์ และการเชื่อมต่อ
 - `npm run test:browser` ทดสอบการเล่นบน Edge และ `node --test test/sketchTrials.cjs` ทดสอบภาพวาดหลายแบบบน WebGL และ Canvas
-- หน้าวาดใช้โหมดสดเท่านั้น หากต้องการทดสอบ GIF รูปคนบน Windows ให้ติดตั้ง Git และ Miniconda แล้วรัน [setup.ps1](setup.ps1)
 
 </details>
